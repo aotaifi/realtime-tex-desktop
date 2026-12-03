@@ -248,6 +248,11 @@ impl Workspace {
         self.doc().map(|d| d.read(cx).path.clone())
     }
 
+    #[cfg(test)]
+    pub fn open_doc(&self) -> Option<Entity<Doc>> {
+        self.doc().cloned()
+    }
+
     fn doc(&self) -> Option<&Entity<Doc>> {
         self.tabs.get(self.active)
     }
