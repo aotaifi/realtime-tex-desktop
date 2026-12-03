@@ -5,6 +5,9 @@ mod dev;
 mod document;
 mod engine;
 mod render;
+// not used by the window yet
+#[allow(dead_code, unused_imports)]
+mod sync;
 mod ui;
 
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
