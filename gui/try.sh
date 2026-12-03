@@ -6,12 +6,15 @@ hdiutil attach dmg/*.dmg -mountpoint /tmp/vol -nobrowse > /dev/null
 cp -R "/tmp/vol/Realtime Tex Desktop.app" /Applications/
 xattr -dr com.apple.quarantine "/Applications/Realtime Tex Desktop.app"
 python3 - <<'P'
-p = "\n\n".join("Paragraph %d of the test has plain words that go on for some lines, so that a click anywhere on the page finds text to put the caret in, and typing has a place to go." % i for i in range(1, 25))
-open("proj/main.tex", "w").write("\\documentclass{article}\n\\begin{document}\n" + p + "\n\\end{document}\n")
+def part(name, n):
+    t = ["%s paragraph %d has plain %s words that go on for some lines, so that a click anywhere on the page finds text to put the caret in, and typing has a place to go." % (name, i, name.lower()) for i in range(1, n + 1)]
+    open("proj/%s.tex" % name.lower(), "w").write("\\section{File %s}\n\n" % name + "\n\n".join(t) + "\n")
+part("Alpha", 4); part("Beta", 4); part("Gamma", 12)
+open("proj/main.tex", "w").write("\\documentclass{article}\n\\begin{document}\nWords of the main file.\n\n\\section{Introduction}\n\\input{alpha}\n\\input{beta}\n\\input{gamma}\n\n\\end{document}\n")
 P
-cp proj/main.tex before.tex
-(cd /tmp && lualatex -interaction=batchmode "$OLDPWD/proj/main.tex" | tail -2)
-open -n "/Applications/Realtime Tex Desktop.app" --env RTD_LOG=1 --env RTD_LOG_INPUT=1 --stderr "$PWD/app.err" --stdout "$PWD/app.out" --args "$PWD/proj/main.tex"
+cp -R proj before
+(cd /tmp && lualatex -interaction=batchmode "$OLDPWD/proj/main.tex" >/dev/null; cd "$OLDPWD/proj" && lualatex -output-directory=/tmp -interaction=batchmode main.tex | tail -2)
+open -n "/Applications/Realtime Tex Desktop.app" --env RTD_LOG=1 --env RTD_LOG_INPUT=1 --stderr "$PWD/app.err" --stdout "$PWD/app.out" --args "$PWD/proj/${OPEN:-gamma.tex}"
 sleep 12
 pid=$(pgrep -f MacOS/realtime-tex-desktop | head -1); echo "pid $pid"
 se() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to $1"; }
@@ -24,18 +27,18 @@ shot start
 for i in $(seq 30); do grep -q LayoutUpdate app.err && break; sleep 4; done
 sleep 8; shot ready
 se 'get {name, position, size} of every window'
-state() { echo "$1: input lines $(grep -c '^input:' app.err), edits $(grep -c '^-> .*"cmd":"edit"' app.err), changed $(cmp -s before.tex proj/main.tex && echo no || echo yes)"; }
+state() { echo "$1: input $(grep -c '^input: replace' app.err), edits $(grep '^-> .*"cmd":"edit"' app.err | grep -o '"path":"[^"]*"' | sort | uniq -c | tr -s ' \n' ' ')"; }
 try() { # name x y letters
-  state "before $1"
-  cliclick "c:$2,$3"; sleep 1; shot "$1-clicked"
+  cliclick "c:$2,$3"; sleep 6; shot "$1-clicked"
   osascript -e "tell application \"System Events\" to keystroke \"$4\""; sleep 3
-  state "after $1"; shot "$1-typed"
+  state "$1"; shot "$1-typed"
 }
-try visual 450 400 qqq
-try visual2 450 480 www
+try top 400 420 qqq
+try lower 400 560 www
+cliclick "m:400,500"
+osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 2
 osascript -e 'tell application "System Events" to keystroke "e" using {command down, shift down}'; sleep 5; shot source
-try page 750 400 zzz
-try code 250 400 xxx
-try page2 750 480 vvv
-diff before.tex proj/main.tex | grep -o '[qwzxv]\{3\}' | sort | uniq -c
-grep '^input:' app.err | cut -c1-150 | head -20
+try page 750 420 zzz
+try page-lower 750 560 vvv
+osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 3
+for f in main alpha beta gamma; do echo "$f: $(diff before/$f.tex proj/$f.tex | grep '^>' | grep -o '[qwzv]\{3\}' | tr '\n' ' ')"; done
