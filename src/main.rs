@@ -13,7 +13,7 @@ mod ui;
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 use std::path::PathBuf;
-use ui::projects::{CloseProject, NewProject, OpenProject, ShowTour};
+use ui::projects::{CloseProject, NewProject, OpenFromOverleaf, OpenProject, ShowTour};
 use ui::workspace::*;
 use ui::{editor, settings};
 
@@ -64,6 +64,7 @@ fn main() {
                 vec![
                     MenuItem::action("New Project…", NewProject),
                     MenuItem::action("Open…", OpenProject),
+                    MenuItem::action("Open from Overleaf…", OpenFromOverleaf),
                     MenuItem::separator(),
                     MenuItem::action("Save", Save),
                     MenuItem::action("Recompile", Recompile),

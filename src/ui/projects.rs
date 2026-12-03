@@ -12,7 +12,13 @@ use std::time::{Duration, Instant};
 
 actions!(
     realtime_tex,
-    [NewProject, OpenProject, CloseProject, ShowTour]
+    [
+        NewProject,
+        OpenProject,
+        OpenFromOverleaf,
+        CloseProject,
+        ShowTour
+    ]
 );
 
 /// A project opened before.
@@ -73,6 +79,7 @@ pub fn init(cx: &mut App) {
         ..Default::default()
     });
     cx.on_action(|_: &NewProject, cx| new_project(cx));
+    cx.on_action(|_: &OpenFromOverleaf, cx| crate::ui::overleaf::open_from(cx));
     cx.on_action(|_: &OpenProject, cx| choose_and_open(cx));
     cx.on_action(|_: &ShowTour, cx| start_tour(cx));
     cx.on_action(|_: &CloseProject, cx| {
@@ -136,7 +143,7 @@ pub fn quit(cx: &mut App) {
         0
     };
     let again = std::mem::replace(&mut cx.global_mut::<Projects>().quitting, true);
-    if !(compile || export) || again {
+    if again {
         return cx.quit();
     }
     let windows: Vec<_> = cx
@@ -149,7 +156,11 @@ pub fn quit(cx: &mut App) {
     let mut busy = false;
     for ws in &windows {
         busy |= ws
-            .update(cx, |ws, cx| ws.prepare_quit(runs, export, cx))
+            .update(cx, |ws, cx| {
+                let sending = ws.finish_overleaf(cx);
+                let typesetting = (compile || export) && ws.prepare_quit(runs, export, cx);
+                sending || typesetting
+            })
             .unwrap_or(false);
     }
     if !busy {
@@ -157,7 +168,8 @@ pub fn quit(cx: &mut App) {
     }
     let ws = windows;
     cx.spawn(async move |cx| {
-        let until = Instant::now() + QUIT_RUN_LIMIT * (runs + u32::from(export));
+        // (one more for what is still being sent to Overleaf)
+        let until = Instant::now() + QUIT_RUN_LIMIT * (runs + u32::from(export) + 1);
         while Instant::now() < until {
             cx.background_executor()
                 .timer(Duration::from_millis(100))
@@ -502,6 +514,7 @@ fn closing(root: &Path, ws: &WeakEntity<Workspace>, cx: &mut App) {
         .update(cx, |ws, cx| {
             ws.tour_end(cx);
             ws.save_closing(cx);
+            ws.finish_overleaf(cx);
             ws.shown_file(cx)
         })
         .ok()

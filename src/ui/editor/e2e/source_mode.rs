@@ -283,3 +283,100 @@ fn source_mode_edits_on_both_sides(cx: &mut TestAppContext) {
     assert_eq!(before, after, "the code stayed where it was");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const MIXED: &str = "\\documentclass{article}\n\\begin{document}\nPara one: the quick brown fox\njumps over the lazy dog.\n\n\\begin{tabular}{|l|l|}\n\\hline\na & b \\\\\n\\hline\nc & d \\\\\n\\hline\n\\end{tabular}\n\nPara three ends it.\n\\end{document}\n";
+
+/// `cargo test --release source_mode_keeps_text_whole -- --ignored --nocapture`.
+#[gpui_kit::test]
+#[ignore]
+fn source_mode_keeps_text_whole(cx: &mut TestAppContext) {
+    use crate::ui::editor::FormatOp;
+    use gpui_kit::EntityInputHandler;
+    let dir = scratch("whole", MIXED);
+    let file = dir.join("main.tex");
+    let (doc, cx) = open(cx, dir.clone(), "main.tex", 2);
+    let source = |cx: &mut gpui_kit::VisualTestContext| cx.read(|cx| doc.read(cx).source.clone());
+    let focus_code = |cx: &mut gpui_kit::VisualTestContext, r: std::ops::Range<usize>| {
+        doc.update_in(cx, |d, window, cx| {
+            d.code.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.set_selected_range(r, cx);
+            })
+        });
+        cx.run_until_parked();
+    };
+    doc.update_in(cx, |d, window, cx| d.set_source_mode(true, window, cx));
+    calm(cx, &doc);
+
+    // an input method composing in the code while git changes the file: both, and once
+    let at = MIXED.find("ends it").unwrap();
+    focus_code(cx, at..at);
+    doc.update_in(cx, |d, window, cx| {
+        d.code.update(cx, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+        })
+    });
+    let other = MIXED.replace("Para one:", "Para uno (git):");
+    std::fs::write(&file, &other).unwrap();
+    doc.update_in(cx, |d, window, cx| d.check_disk(window, cx));
+    cx.run_until_parked();
+    doc.update_in(cx, |d, window, cx| {
+        d.code
+            .update(cx, |s, cx| s.replace_text_in_range(None, "你", window, cx))
+    });
+    cx.run_until_parked();
+    let want = other.replace("ends it", "你ends it");
+    assert_eq!(source(cx), want);
+    assert_eq!(code(cx, &doc), want);
+
+    // what it left there unfinished is text too, also when the pages are edited next
+    doc.update_in(cx, |d, window, cx| {
+        d.code.update(cx, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "kanji", None, window, cx);
+            s.unmark_text(window, cx);
+        });
+        d.type_before("quick", "Q", cx);
+    });
+    cx.run_until_parked();
+    let want = want.replace("你", "你kanji").replace("quick", "Qquick");
+    assert_eq!(source(cx), want);
+    assert_eq!(code(cx, &doc), want);
+
+    // a table panel open while its cell is edited in the code: the panel closes, the text stays
+    calm(cx, &doc);
+    doc.update_in(cx, |d, window, cx| {
+        let ix = (0..d.blocks.len())
+            .find(|&i| d.source[d.blocks[i].range.clone()].contains("tabular"))
+            .unwrap();
+        assert!(d.open_table(ix, window, cx));
+    });
+    let cell = source(cx).find("c & d").unwrap();
+    focus_code(cx, cell + 1..cell + 1);
+    cx.simulate_input("entral value");
+    cx.run_until_parked();
+    assert!(source(cx).contains("central value & d"), "{}", source(cx));
+    assert!(cx.read(|cx| doc.read(cx).table.is_none()));
+
+    // text selected in the code is what Bold makes bold
+    calm(cx, &doc);
+    let at = source(cx).find("brown fox").unwrap();
+    focus_code(cx, at..at + 9);
+    doc.update_in(cx, |d, window, cx| {
+        d.format(FormatOp::Inline("textbf"), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(source(cx).contains("\\textbf{brown fox}"), "{}", source(cx));
+    assert_eq!(code(cx, &doc), source(cx));
+
+    // the file rewritten with other line ends
+    doc.update(cx, |d, cx| d.save(cx));
+    for text in [source(cx).replace('\n', "\r\n"), source(cx)] {
+        std::fs::write(&file, &text).unwrap();
+        doc.update_in(cx, |d, window, cx| d.check_disk(window, cx));
+        cx.run_until_parked();
+        assert_eq!(source(cx), text);
+        assert_eq!(code(cx, &doc), text);
+        assert!(!cx.read(|cx| doc.read(cx).dirty));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

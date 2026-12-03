@@ -416,6 +416,7 @@ impl<'a> Folder<'a> {
     /// The folder brought from commit `from` to `to`, by git, which refuses when a file it would
     /// write has changed or is in the way.
     fn forward(&self, from: &str, to: &str) -> Result<(), State> {
+        let _writing = super::writing();
         std::fs::write(self.ours.join("forward"), format!("{from} {to}")).map_err(failed)?;
         let done = self.write(&[
             "merge",

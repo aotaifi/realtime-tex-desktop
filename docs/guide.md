@@ -186,6 +186,18 @@ This page lists what the app does and how to reach each feature. To build and ru
 - Files open in tabs from the project panel: `.tex` files typeset, other text files (`.bib`…)
   open as source, PDFs and PNG/JPEG images open in a viewer (zoom and pinch work there too). Closing a tab or the window saves its edits. With Settings → Saving → Compile when quitting on, ⌘Q first saves and runs the full LaTeX compile on every open TeX file (1–5 runs, 2 by default, enough for references and the contents to settle; a failed run ends them) and quits when they are done, or after 45 s a run; ⌘Q again quits at once.
 
+## Work on an Overleaf project
+
+- **Open from Overleaf** (the welcome window, or the File menu) takes a project's link and your
+  access token (Overleaf: Account Settings › Git Integration), and puts the project in a folder you
+  choose. The token goes to the Keychain. Overleaf offers this to paying accounts, and it needs git
+  2.38 or newer on your Mac.
+- While its window is open the project and Overleaf are kept in step: after ⌘S, after a pause in
+  typing, and every three minutes. The status bar says how it stands, and a click there syncs now.
+- What you and a co-author write on different lines is put together. Where you both changed the same
+  lines, nothing is sent until you choose: yours, theirs or both. Undo takes back only your own
+  edits.
+
 ## Keyboard shortcuts
 
 | Shortcut | |

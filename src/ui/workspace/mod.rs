@@ -9,6 +9,7 @@ mod inspector;
 mod insets;
 mod layout;
 mod notices;
+mod overleaf;
 mod page_setup;
 pub use layout::MIN_WINDOW;
 pub use notices::place_notifications;
@@ -129,6 +130,9 @@ pub struct Workspace {
     _rename_sub: Option<Subscription>,
     _tree_watch: Task<()>,
     _dialog_subs: Vec<Subscription>,
+    /// Kept in step with Overleaf, when the folder came from there.
+    overleaf: Option<overleaf::Overleaf>,
+    _overleaf: Task<()>,
 }
 
 impl Workspace {
@@ -174,8 +178,11 @@ impl Workspace {
             _rename_sub: None,
             _tree_watch: Task::ready(()),
             _dialog_subs: vec![],
+            overleaf: None,
+            _overleaf: Task::ready(()),
         };
         crate::ui::warm_fonts(cx);
+        this.start_overleaf(cx);
         this._tree_watch = Self::watch_tree(window, cx);
         // a colour typed in the palette's hex field, on Enter
         let hex = this.color_hex.clone();
@@ -275,9 +282,10 @@ impl Workspace {
         any
     }
 
-    /// Whether a document is still making the compile runs of a quit.
+    /// Whether a document is still making the compile runs of a quit, or edits are being sent.
     pub fn quit_compiling(&self, cx: &App) -> bool {
-        self.tabs.iter().any(|d| d.read(cx).quit_compiling())
+        self.overleaf.as_ref().is_some_and(|o| o.busy)
+            || self.tabs.iter().any(|d| d.read(cx).quit_compiling())
     }
 
     /// The open documents' build folders.
@@ -374,7 +382,10 @@ impl Render for Workspace {
             .size_full()
             .children(self.tour_mark("pages"))
             .children(self.doc().cloned())
-            .children(self.render_conflict(cx))
+            .children(
+                self.render_conflict(cx)
+                    .or_else(|| self.render_overleaf(cx)),
+            )
             .when(self.tabs.is_empty(), |d| {
                 d.flex()
                     .items_center()
@@ -416,7 +427,10 @@ impl Render for Workspace {
             // no fill of its own: each part paints its own, the project panel glass when the
             // theme's sidebar is translucent
             .text_color(theme.foreground)
-            .on_action(cx.listener(|this, _: &Save, _, cx| this.with_doc(cx, |d, cx| d.save(cx))))
+            .on_action(cx.listener(|this, _: &Save, _, cx| {
+                this.with_doc(cx, |d, cx| d.save(cx));
+                this.overleaf_now(cx);
+            }))
             .on_action(cx.listener(|this, _: &Undo, window, cx| {
                 this.with_doc(cx, |d, cx| d.undo(window, cx))
             }))

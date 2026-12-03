@@ -18,6 +18,14 @@ pub use git::Git;
 pub use merge::{Choice, Clash, Piece, build, merge};
 pub use round::{is_project, sync};
 
+/// Held while files of a project are written, here and by the window saving: a save looks whether
+/// its file changed and then writes it, and git must not change it in between.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn writing() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// What one sync did.
 #[derive(Debug)]
 pub struct Round {

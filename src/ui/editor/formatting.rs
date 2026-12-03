@@ -49,6 +49,33 @@ impl RibbonState {
     }
 }
 
+/// Whether `r` of `src` can be put in a group: no command, group or formula begins or ends in it
+/// only.
+fn is_whole(src: &str, r: &Range<usize>) -> bool {
+    let in_command = |at: usize| {
+        let word = src[..at].trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        word.ends_with('\\')
+            && src[at..].starts_with(|c: char| c.is_ascii_alphabetic() || word.len() == at)
+    };
+    let (mut depth, mut dollars, mut escaped) = (0i32, 0, false);
+    for c in src[r.clone()].chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            '$' => dollars += 1,
+            _ => {}
+        }
+    }
+    depth == 0 && dollars % 2 == 0 && !escaped && !in_command(r.start) && !in_command(r.end)
+}
+
 impl Doc {
     /// The selection, or the caret as an empty one; with whole blocks selected, their text.
     fn format_target(&self) -> Option<Range<usize>> {
@@ -57,6 +84,22 @@ impl Doc {
             return Some(self.blocks.get(lo)?.range.start..self.blocks.get(hi)?.range.end);
         };
         Some(self.selection_range().unwrap_or(c.off..c.off))
+    }
+
+    /// Source mode: what is selected in the code editor is what is formatted. False when a command
+    /// would be cut in two.
+    fn take_code_selection(&mut self, cx: &App) -> bool {
+        let sel = self.code.read(cx).selected_range();
+        if !self.source_mode || sel.is_empty() || self.code_text != self.source {
+            return true;
+        }
+        if let Some(c) = self.caret.as_mut().filter(|c| c.anchor.is_none()) {
+            if !is_whole(&self.source, &sel) {
+                return false;
+            }
+            (c.anchor, c.off) = (Some(sel.start), sel.end);
+        }
+        true
     }
 
     /// Each block the target touches.
@@ -115,6 +158,11 @@ impl Doc {
     /// step; the packages it needs go in the preamble, with a note in the status bar.
     pub fn format(&mut self, op: FormatOp, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
+        if !self.take_code_selection(cx) {
+            self.status = "Select whole words or formulas in the code to format them".into();
+            cx.notify();
+            return;
+        }
         self.focus.focus(window, cx);
         let Some(t) = self.format_target() else {
             self.status = "Click in the text, or select some, to format it".into();
@@ -192,6 +240,33 @@ impl Doc {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_whole;
+
+    #[test]
+    fn only_whole_things_are_formatted() {
+        let src = r"a \textbf{bold word} and $x$ end";
+        let is = |t: &str| {
+            let at = src.find(t).unwrap();
+            is_whole(src, &(at..at + t.len()))
+        };
+        for whole in ["word", r"\textbf{bold word}", "and $x$", "bold word", "end"] {
+            assert!(is(whole), "{whole}");
+        }
+        for part in [
+            "textbf{bold word}",
+            r"\text",
+            "word} and",
+            "{bold",
+            "and $x",
+            "bf",
+        ] {
+            assert!(!is(part), "{part}");
         }
     }
 }

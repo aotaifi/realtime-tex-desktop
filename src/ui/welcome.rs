@@ -494,6 +494,7 @@ impl Welcome {
                     .gap_2()
                     .child(new_button("welcome-new").primary().w_full())
                     .child(open_button("welcome-open").outline().w_full())
+                    .child(overleaf_button("welcome-overleaf").outline().w_full())
                     .child(tour_button("welcome-tour").outline().w_full()),
             )
     }
@@ -547,6 +548,14 @@ fn open_button(id: &'static str) -> Button {
         .label("Open")
         .tooltip(crate::ui::keys_in("Open a folder or a .tex file (⌘O)"))
         .on_click(|_, _, cx| projects::choose_and_open(cx))
+}
+
+fn overleaf_button(id: &'static str) -> Button {
+    Button::new(id)
+        .icon(Icon::default().path("icons/link.svg"))
+        .label("Open from Overleaf")
+        .tooltip("Work on an Overleaf project here, kept in step with it")
+        .on_click(|_, window, cx| crate::ui::overleaf::ask(window, cx))
 }
 
 fn tour_button(id: &'static str) -> Button {

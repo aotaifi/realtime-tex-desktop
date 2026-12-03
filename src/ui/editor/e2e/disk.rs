@@ -1,6 +1,7 @@
 // Changes made to the file by someone else while it is open: `cargo test --release
 // the_file_changes_under_us -- --ignored --nocapture`.
 use super::{calm, open, scratch};
+use crate::sync::Choice;
 use gpui_kit::TestAppContext;
 
 const DOC: &str = "\\documentclass{article}\n\\begin{document}\nFirst paragraph.\n\nSecond paragraph.\n\\end{document}\n";
@@ -41,10 +42,26 @@ fn the_file_changes_under_us(cx: &mut TestAppContext) {
     // one undo takes the page back to what it was
     doc.update_in(cx, |d, window, cx| d.undo(window, cx));
     assert_eq!(src(cx), DOC);
-    // an edit here, unsaved, and then the agent writes again: both are kept, nothing is lost
+    // an edit here, unsaved, and the agent writes other lines: one text with both
+    doc.update(cx, |d, cx| d.save(cx));
+    doc.update_in(cx, |d, _, cx| d.type_before("First", "Mine: ", cx));
+    let other = DOC.replace("Second paragraph.", "Second paragraph, the agent's.");
+    std::fs::write(&file, &other).unwrap();
+    look(cx);
+    assert_eq!(src(cx), other.replace("First", "Mine: First"));
+    cx.read(|cx| assert!(doc.read(cx).dirty && doc.read(cx).conflict.is_none()));
+    std::fs::write(&file, DOC).unwrap();
+    look(cx);
+    doc.update_in(cx, |d, _, cx| {
+        let at = d.source.find("Mine: ").unwrap();
+        d.replace(at..at + 6, "", cx);
+        d.save(cx);
+    });
+    assert_eq!(src(cx), DOC);
+    // the same lines changed on both sides: both are kept, nothing is lost
     let (mine, agent) = (
         DOC.replace("First paragraph.", "First paragraph, mine."),
-        DOC.replace("Second paragraph.", "Second paragraph, agent's second go."),
+        DOC.replace("First paragraph.", "First paragraph, agent's second go."),
     );
     doc.update_in(cx, |d, _, cx| {
         let at = d.source.find("First").unwrap();
@@ -68,7 +85,7 @@ fn the_file_changes_under_us(cx: &mut TestAppContext) {
     doc.update(cx, |d, cx| d.save(cx));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), agent);
     // keep mine: the next save replaces the file
-    doc.update_in(cx, |d, window, cx| d.resolve_conflict(true, window, cx));
+    doc.update_in(cx, |d, _, cx| d.resolve_conflict(Choice::Mine, cx));
     doc.update(cx, |d, cx| d.save(cx));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
     // the agent again: this time the file's text is taken
@@ -77,17 +94,13 @@ fn the_file_changes_under_us(cx: &mut TestAppContext) {
     assert_eq!(src(cx), agent, "nothing unsaved: the file is taken at once");
     doc.update_in(cx, |d, _, cx| {
         let at = d.source.find("First").unwrap();
-        d.replace(
-            at..at + "First paragraph.".len(),
-            "First, edited again.",
-            cx,
-        );
+        d.replace(at..at + "First paragraph".len(), "First, edited again.", cx);
     });
-    let third = agent.replace("Second paragraph, agent's second go.", "Third.");
+    let third = agent.replace("First paragraph, agent's second go.", "Third.");
     std::fs::write(&file, &third).unwrap();
     look(cx);
     assert!(cx.read(|cx| doc.read(cx).conflict.is_some()));
-    doc.update_in(cx, |d, window, cx| d.resolve_conflict(false, window, cx));
+    doc.update_in(cx, |d, _, cx| d.resolve_conflict(Choice::Theirs, cx));
     assert_eq!(src(cx), third);
     cx.read(|cx| assert!(!doc.read(cx).dirty && doc.read(cx).conflict.is_none()));
     // one undo brings the discarded edit back

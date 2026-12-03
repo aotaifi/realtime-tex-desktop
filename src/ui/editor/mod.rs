@@ -11,6 +11,7 @@ mod file_view;
 mod find_bar;
 mod formatting;
 mod formula;
+mod history;
 mod image_resize;
 mod inserting;
 mod menu;
@@ -488,8 +489,12 @@ pub struct Doc {
     first_click: Option<(u32, f64, f64, Option<usize>)>,
     /// The source before each edit made on the pages (a source box, a menu action), for ⌘Z
     /// outside the box; the box and Source mode have their own undo while focused.
-    undo: Vec<String>,
-    redo: Vec<String>,
+    undo: Vec<history::Step>,
+    redo: Vec<history::Step>,
+    /// The project is shared through Overleaf: changes on disk are co-authors', which undo
+    /// leaves alone.
+    pub shared: bool,
+    arrivals: history::Arrivals,
     /// The pages', so actions reach the workspace while no editor is focused.
     focus: FocusHandle,
     /// What the last right-click hit: page, y (sp) and the start of the block there, for the
@@ -510,6 +515,8 @@ pub struct Doc {
     code: Entity<EditorState>,
     /// A .tex file shown as its source instead of its pages.
     pub source_mode: bool,
+    /// The text it has, as far as is known here: what it changes is told from that.
+    code_text: String,
     /// Where its cursor last was: it following the pages is told from it moving by itself.
     code_at: Option<usize>,
     /// The window it is in, for edits made where none is at hand.
@@ -554,11 +561,11 @@ pub struct Doc {
     edits_sent: u64,
     first_revision: Option<u64>,
     /// When the last edit was made.
-    edited_at: Instant,
+    pub edited_at: Instant,
     /// What the last edit made: the bytes it wrote.
     last_edit: Range<usize>,
     _tasks: Vec<Task<()>>,
-    _subs: [Subscription; 5],
+    _subs: [Subscription; 6],
 }
 
 impl Doc {
@@ -604,12 +611,16 @@ impl Doc {
             }
         }
         let code_sub = cx.subscribe_in(&code, window, |this, code, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::Change) && !place_caret(code, window, cx) {
+            // (left: also what an input method was composing)
+            let edited = matches!(ev, InputEvent::Change) && !place_caret(code, window, cx);
+            if edited || matches!(ev, InputEvent::Blur) {
                 this.on_code(cx);
             }
         });
         // Source mode: the caret on the pages follows the code editor's cursor
         let code_moves = cx.observe(&code, |this, _, cx| this.follow_code(cx));
+        let focus = code.focus_handle(cx);
+        let code_focus = cx.on_focus(&focus, window, |this, window, cx| this.leave(window, cx));
         let preamble_sub = cx.subscribe_in(
             &preamble,
             window,
@@ -693,6 +704,8 @@ impl Doc {
             selected: None,
             undo: vec![],
             redo: vec![],
+            shared: false,
+            arrivals: Default::default(),
             focus: cx.focus_handle(),
             input,
             preamble,
@@ -700,6 +713,7 @@ impl Doc {
             preamble_seen: None,
             code,
             source_mode: tex && AppSettings::get(cx).open_tex_in == TexView::Source,
+            code_text: String::new(),
             code_at: None,
             window: window.window_handle(),
             code_opts: (true, true),
@@ -723,7 +737,7 @@ impl Doc {
             find: None,
             last_edit: 0..0,
             _tasks: vec![],
-            _subs: [sub, keys, code_sub, code_moves, preamble_sub],
+            _subs: [sub, keys, code_sub, code_moves, preamble_sub, code_focus],
         };
         if viewer::can_view(&this.path) {
             match viewer::open(&this.root.join(&this.path)) {
@@ -753,6 +767,7 @@ impl Doc {
         this.disk = disk::Disk::of(&this.source, &this.root, &this.path);
         this._watch = Self::watch_disk(window, cx);
         let text = this.source.clone();
+        this.code_text = text.clone();
         this.code.update(cx, |s, cx| s.set_value(text, window, cx));
         if !tex {
             return this;
@@ -825,14 +840,16 @@ impl Doc {
             cx.notify();
             return;
         }
-        if self.disk_moved_on() {
+        // a sync does not change the file between the look at it and the write
+        let _writing = crate::sync::writing();
+        if self.disk_moved_on(cx) {
             cx.notify();
             return;
         }
-        match std::fs::write(self.root.join(&self.path), &self.source) {
-            Ok(()) => {
+        match disk::write(&self.root.join(&self.path), &self.source) {
+            Ok(stamp) => {
                 self.dirty = false;
-                self.written();
+                self.written(stamp);
                 if std::mem::take(&mut self.save_failed) {
                     self.notices.push(Notice::Saved);
                 }
@@ -862,6 +879,23 @@ impl Doc {
             None => {}
         }
         cx.notify();
+    }
+
+    /// `new` typed before the first `at` in the source.
+    #[cfg(test)]
+    pub fn type_before(&mut self, at: &str, new: &str, cx: &mut Context<Self>) {
+        let off = self.source.find(at).unwrap();
+        self.checkpoint();
+        self.replace(off..off, new, cx);
+    }
+
+    /// Files the document is made of changed (a figure, a .bib): a full LaTeX run, if rtex runs.
+    pub fn relayout(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.rtex.as_mut() {
+            r.request_layout();
+            self.compiling = true;
+            cx.notify();
+        }
     }
 
     /// The app is quitting: the file saved, then `runs` full LaTeX runs made one after another
@@ -1025,9 +1059,12 @@ impl Render for Doc {
             if !self.tex {
                 return code.into_any_element();
             }
+            self.code_catches_up(window, cx);
             self.code_follows(window, cx);
             // ⌘Z in the editor takes back the last edit, wherever it was made
             let code = code
+                // a box or panel open on the pages is done with
+                .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.leave(window, cx)))
                 .capture_action(cx.listener(|this, _: &Undo, window, cx| {
                     this.undo(window, cx);
                     cx.stop_propagation();

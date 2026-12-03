@@ -68,6 +68,8 @@ impl Workspace {
         }
         let (root, resources) = (self.root.clone(), self.resources.clone());
         let doc = cx.new(|cx| Doc::new(root, path, resources, window, cx));
+        let shared = self.overleaf.is_some();
+        doc.update(cx, |d, _| d.shared = shared);
         // the tour's files are what it explains: pages, whatever new files open in
         if self.root == tour::dir() {
             doc.update(cx, |d, cx| d.set_source_mode(false, window, cx));
