@@ -9,6 +9,7 @@ mod clone;
 mod files;
 mod git;
 mod merge;
+mod receive;
 mod round;
 #[cfg(all(test, unix))]
 mod tests;
@@ -31,6 +32,9 @@ pub fn writing() -> std::sync::MutexGuard<'static, ()> {
 pub struct Round {
     /// The files that changed in the folder (relative to it), whatever came after.
     pub received: Vec<String>,
+    /// New files that stay here: of a kind papers don’t have, with a name that says secret, ignored
+    /// by git, or links.
+    pub held: Vec<String>,
     /// Whether something of ours went to Overleaf.
     pub sent: bool,
     pub state: State,

@@ -19,11 +19,11 @@ pub(super) const ONLINE: Duration = Duration::from_secs(600);
 pub(super) const CLONE: Duration = Duration::from_secs(1800);
 
 /// Set over the user’s own settings, which may do things a sync in the background must not: ask
-/// for a signing key, run hooks, change line ends, hide figures from git.
+/// for a signing key, run hooks, change line ends.
 const SETTINGS: &[&str] = &[
     "core.askPass=",
     "core.autocrlf=false",
-    "core.excludesFile=/dev/null",
+    "core.fileMode=false",
     "core.fsmonitor=false",
     "core.hooksPath=/dev/null",
     // macOS takes accents apart in file names; Overleaf has them whole
@@ -175,6 +175,7 @@ impl Git {
             .env("GCM_INTERACTIVE", "never")
             // file names as they are, and the messages `say` knows
             .env("GIT_LITERAL_PATHSPECS", "1")
+            .env("GIT_OPTIONAL_LOCKS", "0")
             .env("LC_ALL", "C")
             .env_remove("LANGUAGE")
             .envs(env.iter().copied())
@@ -217,8 +218,12 @@ impl Git {
             r.recv_timeout(Duration::from_secs(10))
                 .map_err(|_| State::Later("git’s answer didn’t end".into()))
         };
+        // ended from outside: a file it read was cut short, say
+        let Some(code) = status.code() else {
+            return Err(State::Later("git was interrupted".into()));
+        };
         Ok(Out {
-            code: status.code().unwrap_or(-1),
+            code,
             out: all(out)?,
             err: String::from_utf8_lossy(&all(err)?).into_owned(),
         })
@@ -232,9 +237,22 @@ impl Git {
         }
         // an older one would stay beside it
         self.forget_token();
-        self.credential("approve", &format!("password={token}\n"));
+        self.keep("https", HOST, token)
+    }
+
+    /// A token found in a link kept, unless there is one already.
+    pub(super) fn take_token(&self, scheme: &str, host: &str, token: &str) -> Result<(), String> {
+        let kept = self.credential("fill", scheme, host, "");
+        if kept.lines().any(|l| l.starts_with("password=")) {
+            return Ok(());
+        }
+        self.keep(scheme, host, token)
+    }
+
+    fn keep(&self, scheme: &str, host: &str, token: &str) -> Result<(), String> {
+        self.credential("approve", scheme, host, &format!("password={token}\n"));
         // git doesn’t say when the helper failed: asked for it back
-        let kept = self.credential("fill", "");
+        let kept = self.credential("fill", scheme, host, "");
         if kept
             .lines()
             .any(|l| l.strip_prefix("password=") == Some(token))
@@ -251,11 +269,11 @@ impl Git {
 
     /// The token removed (Overleaf refused it, or the user signs out).
     pub fn forget_token(&self) {
-        self.credential("reject", "");
+        self.credential("reject", "https", HOST, "");
     }
 
-    fn credential(&self, action: &str, more: &str) -> String {
-        let text = format!("protocol=https\nhost={HOST}\nusername=git\n{more}\n");
+    fn credential(&self, action: &str, scheme: &str, host: &str, more: &str) -> String {
+        let text = format!("protocol={scheme}\nhost={host}\nusername=git\n{more}\n");
         let input = Input::Bytes(text.as_bytes());
         self.run(Path::new("."), &["credential", action], input, HERE)
             .map(|o| String::from_utf8_lossy(&o.out).into_owned())
@@ -265,6 +283,30 @@ impl Git {
 
 fn failed(e: std::io::Error) -> State {
     State::Failed(e.to_string())
+}
+
+/// Whether a git runs in the folder `root`, of this app or of anyone’s. Not knowing counts as yes.
+pub(super) fn at_work(root: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return true;
+    };
+    if cfg!(target_os = "linux") {
+        let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+        return all.map(|p| p.path()).any(|p| {
+            std::fs::read_to_string(p.join("comm")).is_ok_and(|c| c.starts_with("git"))
+                && std::fs::read_link(p.join("cwd")).is_ok_and(|c| c.starts_with(&root))
+        });
+    }
+    // the folders the running gits are in, each on a line after an “n”
+    let o = Command::new("/usr/sbin/lsof")
+        .args(["-a", "-d", "cwd", "-c", "git", "-Fn"])
+        .stdin(Stdio::null())
+        .output();
+    o.map_or(true, |o| {
+        let all = String::from_utf8_lossy(&o.stdout);
+        let mut dirs = all.lines().filter_map(|l| l.strip_prefix('n'));
+        dirs.any(|d| Path::new(d).starts_with(&root))
+    })
 }
 
 /// Where git may be. On a Mac the app has no shell’s PATH, and Apple’s /usr/bin/git only opens an
@@ -329,9 +371,9 @@ fn stop(child: &mut std::process::Child) {
 
 /// What git’s message means for the user.
 ///
-/// Seen from git itself in the tests: no connection, no token, a refused one (401, 403) and too
-/// many requests (429). Not tested, because only Overleaf’s server sends them: its own wording of
-/// those, and a connection lost half way ("early EOF", "RPC failed", "unexpected disconnect").
+/// Seen from git itself in the tests: no connection, one cut off, a login page in between, no
+/// token, a refused one (401, 403), too many requests (429) and a broken server (5xx). Not tested,
+/// because only Overleaf’s server sends it: its own wording of those.
 pub(super) fn say(err: &str) -> State {
     let has = |words: &[&str]| words.iter().any(|w| err.to_lowercase().contains(w));
     if has(&[
@@ -377,8 +419,15 @@ pub(super) fn say(err: &str) -> State {
         "early eof",
         "rpc failed; curl",
         "unexpected disconnect",
+        "unexpected eof",
+        "hung up unexpectedly",
+        "transfer closed",
+        // a hotel’s login page in place of Overleaf
+        "couldn't find remote ref",
     ]) {
         State::Offline
+    } else if has(&["returned error: 5", "http 5", "internal server error"]) {
+        State::Later("Overleaf can’t answer at the moment".into())
     } else {
         State::Failed(words(err))
     }

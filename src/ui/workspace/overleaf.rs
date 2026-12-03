@@ -30,6 +30,8 @@ pub(super) struct Overleaf {
     fewer: Duration,
     /// The user's choices so far, until a sync has nothing more to ask.
     answers: Vec<(Question, Choice)>,
+    /// New files that are not sent (no paper needs such a file, or it may be private).
+    held: Vec<String>,
 }
 
 /// Whether to sync now: `since` the last began (none yet), `pending` when something here was edited
@@ -45,7 +47,8 @@ fn due(
         // it waits for the user
         Some(State::Clash(_) | State::NoToken | State::TokenRefused(_)) => false,
         Some(State::TooManyRequests) => since >= fewer,
-        Some(State::Offline | State::Later(_)) => since >= TYPING,
+        Some(State::Later(_)) => since >= PAUSE,
+        Some(State::Offline) => since >= TYPING,
         _ => since >= IDLE || (since >= TYPING && pending.is_some_and(|p| p >= PAUSE)),
     }
 }
@@ -178,6 +181,7 @@ impl Workspace {
                 this.overleaf_done(
                     round.unwrap_or(Round {
                         received: vec![],
+                        held: vec![],
                         sent: false,
                         state: State::Failed("The sync stopped unexpectedly".into()),
                     }),
@@ -204,6 +208,7 @@ impl Workspace {
             _ => {}
         }
         o.state = Some(round.state);
+        o.held = round.held;
         // an open file takes its own change in; the pages made from any other need a full run
         let open: Vec<String> = self.tabs.iter().map(|d| d.read(cx).path.clone()).collect();
         if round.received.iter().any(|f| !open.contains(f)) {
@@ -233,7 +238,10 @@ impl Workspace {
     /// How the project stands with Overleaf, in the status bar.
     pub(super) fn overleaf_button(&self, cx: &mut Context<Self>) -> Option<Button> {
         let o = self.overleaf.as_ref()?;
-        let (mut label, tip) = words(o.state.as_ref(), o.busy);
+        let (mut label, mut tip) = words(o.state.as_ref(), o.busy);
+        if !o.held.is_empty() {
+            tip += &clip(&format!(". Not sent: {}", o.held.join(", ")), 300);
+        }
         if self.tabs.iter().any(|d| d.read(cx).conflict.is_some()) {
             label = "Overleaf: your choice needed";
         }
@@ -475,6 +483,7 @@ impl Overleaf {
             asked: false,
             fewer: FEWER,
             answers: vec![],
+            held: vec![],
         }
     }
 }

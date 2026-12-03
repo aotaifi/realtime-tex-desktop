@@ -456,7 +456,13 @@ fn refusals() {
     assert_eq!(ask(&d, "429 Too Many Requests"), State::TooManyRequests);
     assert_eq!(ask(&d, login), State::NoToken);
     assert!(matches!(ask(&d, "403 Forbidden"), State::TokenRefused(_)));
-    assert!(matches!(ask(&d, "500 Oops"), State::Failed(e) if e.contains("500")));
+    assert!(matches!(ask(&d, "500 Oops"), State::Later(_)));
+    assert!(matches!(ask(&d, "503 Busy"), State::Later(_)));
+    let git = "200 OK\r\nContent-Type: application/x-git-upload-pack-advertisement";
+    let cut = format!("{git}\r\nContent-Length: 9000\r\n\r\n001e# service=git-upload-pack\n0000");
+    assert_eq!(ask(&d, cut.leak()), State::Offline);
+    let page = "200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nlogin";
+    assert_eq!(ask(&d, page), State::Offline);
     // with a token, which the server doesn’t take
     let helper = "[ \"$1\" = get ] && echo username=git && echo password=SECRET\n:\n";
     d.write("../helper", helper);
@@ -558,8 +564,7 @@ fn killed_between_steps() {
     }
 }
 
-/// git itself killed while it wrote the files: one is cut short, one is gone, one not begun, and
-/// its lock is still there.
+/// A sync killed while it wrote the files: one is there, one is taken away, one not begun.
 #[test]
 fn killed_while_writing_files() {
     let d = Desk::new();
@@ -576,20 +581,22 @@ fn killed_while_writing_files() {
     let from = d.raw(&d.mine(), &["rev-parse", "HEAD"]);
     d.raw(&d.mine(), &["fetch", "-q"]);
     let to = d.raw(&d.mine(), &["rev-parse", "origin/master"]);
-    d.write(
-        ".git/realtime-tex/forward",
-        format!("{} {}", from.trim(), to.trim()),
-    );
-    d.write(".git/realtime-tex/running", "60");
-    d.write(".git/index.lock", "");
-    d.write("a.tex", &new[..20]);
+    let note = format!("{} {}", from.trim(), to.trim());
+    d.write(".git/realtime-tex/forward", note);
+    d.write("a.tex", &new);
+    d.write(".git/realtime-tex/old/b.tex", PAPER);
     std::fs::remove_file(d.mine().join("b.tex")).unwrap();
-    d.write("d.tex", "");
-    d.synced(&[]);
-    for f in ["a.tex", "b.tex", "c.tex", "d.tex"] {
-        assert_eq!(d.on_overleaf(f), new, "{f}");
-        assert_eq!(d.read(f), new, "{f}");
+    // meanwhile the co-author takes it back: not to be taken for an edit of ours
+    for f in ["a.tex", "b.tex", "c.tex"] {
+        d.they_write(f, PAPER);
     }
+    d.they_send();
+    d.write("c.tex", PAPER.replace("one", "one mine"));
+    d.synced(&[]);
+    assert_eq!(d.on_overleaf("a.tex"), PAPER);
+    assert_eq!(d.on_overleaf("b.tex"), PAPER);
+    assert_eq!(d.on_overleaf("c.tex"), PAPER.replace("one", "one mine"));
+    assert_eq!(d.read("d.tex"), new);
 }
 
 /// A whole other process syncing, killed at any time, with the git it started (as when the
@@ -691,16 +698,33 @@ fn no_answer() {
     assert!(start.elapsed().as_secs() < 10);
 }
 
-/// The lock of the user’s own git isn’t taken away.
+/// The lock of a git at work is left alone, one that a killed git left isn’t in the way for ever.
 #[test]
-fn another_git_at_work() {
+fn locks_of_other_gits() {
     let d = Desk::new();
-    d.write(".git/index.lock", "");
     d.write("main.tex", "x\n");
+    // a commit waiting for its message has the lock
+    let mut git = Command::new("git")
+        .args(["-c", "user.name=x", "-c", "user.email=x@x.invalid"])
+        .args(["commit", "main.tex"])
+        .current_dir(d.mine())
+        .envs(d.git.env.iter().map(|(k, v)| (k, v)))
+        .env("GIT_EDITOR", "sleep 60; false")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let lock = d.mine().join(".git/index.lock");
+    while !lock.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(matches!(d.sync(&[]).state, State::Later(_)));
-    assert!(d.mine().join(".git/index.lock").exists());
-    std::fs::remove_file(d.mine().join(".git/index.lock")).unwrap();
+    assert!(lock.exists());
+    git.kill().unwrap();
+    git.wait().unwrap();
+    assert!(lock.exists());
     d.synced(&[]);
+    assert!(!lock.exists());
 }
 
 #[test]
@@ -747,56 +771,79 @@ fn two_windows_at_once() {
 
 #[test]
 fn what_is_sent() {
-    let d = Desk::new();
-    for f in [
-        "figs/Schrödinger bild.png",
-        "paper.pdf",
-        "figs/main.pdf",
-        "data.out",
-        ".latexmkrc",
-        // not these
-        "main.pdf",
-        "main.aux",
-        "figs/x.aux",
-        "main.out",
-        "main.log",
-        "main.tex.mine",
-        ".DS_Store",
-        "figs/.DS_Store",
+    let mut d = Desk::new();
+    let document = "\\documentclass{article}\n";
+    let send = [
+        (".latexmkrc", ""),
+        ("data.txt", ""),
+        ("figs/Schrödinger bild.png", ""),
+        ("figs/main.pdf", ""),
+        ("plot.pdf", ""),
+        ("plot.tex", "\\documentclass[a]{standalone}"),
+        ("reply.pdf", ""),
+        ("shown.pdf", ""),
+        ("shown.tex", document),
+        (
+            "typeset.tex",
+            "\\documentclass{article}\\includegraphics[width=1cm]{shown}",
+        ),
+    ];
+    let held = [
         ".env",
-        "main.synctex.gz",
-    ] {
-        d.write(f, "x");
+        "ignored.txt",
+        "key.pem",
+        "my password.txt",
+        "notes.docx",
+        "token.txt",
+    ];
+    let quiet = [
+        "#main.tex#",
+        ".DS_Store",
+        ".vscode/settings.json",
+        "build/typeset.log",
+        "build/typeset.pdf",
+        "figs/x.aux",
+        "typeset-blx.bib",
+        "typeset.bbl",
+        "typeset.log",
+        "typeset.pdf",
+        "typeset.tex.bak",
+        "typeset.tex.mine",
+    ];
+    for f in held.iter().chain(&quiet) {
+        d.write(f, "PRIVATE");
     }
-    d.raw(&d.mine(), &["init", "-q", "other repository"]);
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("/etc/hosts", d.mine().join("link.tex")).unwrap();
-        // what a Mac shows for a file that Overleaf spells otherwise
-        let e = "figs/Schro\u{308}dinger 2.png";
-        d.write("figs/Schrödinger 2.png", "y");
-        d.synced(&[]);
-        std::fs::hard_link(d.mine().join("figs/Schrödinger 2.png"), d.mine().join(e)).unwrap();
+    for (f, text) in send {
+        d.write(f, text);
     }
-    d.synced(&[]);
+    // what the user ignores everywhere, and what they only marked for a commit
+    d.write("../ignore", "ignored.txt\n");
+    let ignore = d.dir.join("ignore").display().to_string();
+    d.git.env.push(("GIT_CONFIG_COUNT".into(), "1".into()));
+    d.git
+        .env
+        .push(("GIT_CONFIG_KEY_0".into(), "core.excludesFile".into()));
+    d.git.env.push(("GIT_CONFIG_VALUE_0".into(), ignore));
+    d.raw(&d.mine(), &["add", "-f", ".env"]);
+    let r = d.synced(&[]);
+    let mut want: Vec<_> = send.iter().map(|s| s.0).chain(["main.tex"]).collect();
+    want.sort();
     let mut have = d.files_on_overleaf();
     have.sort();
-    let mut want = vec![
-        ".latexmkrc",
-        "data.out",
-        "figs/Schrödinger 2.png",
-        "figs/Schrödinger bild.png",
-        "figs/main.pdf",
-        "main.tex",
-        "paper.pdf",
-    ];
-    want.sort();
     assert_eq!(have, want);
+    let mut have = r.held;
+    have.sort();
+    assert_eq!(have, held);
+    // a link, a repository in the folder, and a Mac’s other spelling of a name
+    d.raw(&d.mine(), &["init", "-q", "other repository"]);
+    std::os::unix::fs::symlink("/etc/hosts", d.mine().join("link.tex")).unwrap();
+    let bild = d.mine().join("figs/Schrödinger bild.png");
+    std::fs::hard_link(bild, d.mine().join("figs/Schro\u{308}dinger bild.png")).unwrap();
+    let r = d.synced(&[]);
+    assert!(!r.sent && r.held.contains(&"link.tex".into()));
     // no name of this machine’s user went along
-    let who = d.raw(
-        &d.dir.join("overleaf.git"),
-        &["log", "-1", "--format=%an %ae %cn %ce", "master"],
-    );
+    let args = ["log", "-1", "--format=%an %ae %cn %ce", "master"];
+    let who = d.raw(&d.dir.join("overleaf.git"), &args);
     let us = "Realtime Tex Desktop sync@realtime-tex-desktop.invalid";
     assert_eq!(who.trim(), format!("{us} {us}"));
 }
@@ -817,17 +864,238 @@ fn no_lfs() {
 #[test]
 fn files_in_the_way() {
     let d = Desk::new();
-    d.write("main.pdf", "\0mine");
     d.write("main.aux", "mine");
+    d.write(".env", "PRIVATE");
     d.synced(&[]);
-    d.they_write("main.pdf", "\0theirs");
     d.they_write("main.aux", "theirs");
     d.they_send();
-    let q = d.asked(&[]);
-    assert_eq!((q.len(), &*q[0].path), (1, "main.pdf"));
-    assert_eq!(d.read("main.pdf"), "\0mine");
-    d.synced(&[(q[0].clone(), Choice::Theirs)]);
-    assert_eq!(d.read("main.pdf"), "\0theirs");
+    d.synced(&[]);
+    assert_eq!(d.read("main.aux"), "theirs");
+    d.they_write(".env", "example");
+    d.they_send();
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("“.env”")));
+    assert_eq!(d.read(".env"), "PRIVATE");
+    std::fs::rename(d.mine().join(".env"), d.mine().join("local.env")).unwrap();
+    d.synced(&[]);
+    let all = d.raw(&d.dir.join("overleaf.git"), &["log", "-p", "master"]);
+    assert!(!all.contains("PRIVATE"));
+    // in a commit the user made: theirs to take out again
+    d.raw(&d.mine(), &["add", "-f", "local.env"]);
+    d.raw(
+        &d.mine(),
+        &[
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x",
+            "commit",
+            "-qm",
+            "x",
+        ],
+    );
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("password")));
+    let all = d.raw(&d.dir.join("overleaf.git"), &["log", "-p", "master"]);
+    assert!(!all.contains("PRIVATE"));
+}
+
+/// Another program saves at the moment the received files are written.
+#[test]
+fn saved_while_files_are_written() {
+    for (n, size) in [0, 1, 5, 5, 20, 20].into_iter().enumerate() {
+        let d = Desk::new();
+        d.they_write("main.tex", PAPER.replace("six", "six theirs"));
+        d.they_write("fig.pdf", vec![b'x'; size * 1_000_000]);
+        d.they_send();
+        let (fig, file) = (d.mine().join("fig.pdf"), d.mine().join("main.tex"));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !fig.exists() {}
+                std::thread::sleep(std::time::Duration::from_micros(150 * n as u64));
+                std::fs::write(file, PAPER.replace("two", "two mine")).unwrap();
+            });
+            d.sync(&[]);
+        });
+        // with the old text in mind it may also have saved over theirs: then that is its edit
+        d.sync(&[]);
+        assert!(d.on_overleaf("main.tex").contains("two mine"), "{n}");
+    }
+    // after the last look, before the first file
+    let mut d = Desk::new();
+    d.they_write("main.tex", PAPER.replace("six", "six theirs"));
+    d.they_write("other.tex", "theirs");
+    d.they_send();
+    let mine = d.mine();
+    d.git.at_step = once("writing", move || {
+        std::fs::write(mine.join("main.tex"), PAPER.replace("two", "two mine")).unwrap();
+        std::fs::write(mine.join("other.tex"), "mine").unwrap();
+    });
+    d.synced(&[]);
+    d.synced(&[]);
+    let both = PAPER
+        .replace("six", "six theirs")
+        .replace("two", "two mine");
+    assert_eq!(d.on_overleaf("main.tex"), both);
+    assert_eq!(d.on_overleaf("other.tex"), "mine\ntheirs");
+}
+
+#[test]
+fn half_written_files_wait() {
+    let d = Desk::new();
+    let long = PAPER.repeat(100);
+    d.write("main.tex", &long);
+    d.synced(&[]);
+    // emptied, and not yet filled again
+    d.write("main.tex", "");
+    assert!(matches!(d.sync(&[]).state, State::Later(_)));
+    d.write("main.tex", &long[..1000]);
+    assert!(matches!(d.sync(&[]).state, State::Later(_)));
+    assert_eq!(d.on_overleaf("main.tex"), long);
+    // meant so: it has been that way for a while
+    let file = std::fs::File::options()
+        .append(true)
+        .open(d.mine().join("main.tex"));
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    file.unwrap().set_modified(then).unwrap();
+    d.synced(&[]);
+    assert_eq!(d.on_overleaf("main.tex"), long[..1000]);
+    // written bit by bit
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            use std::io::Write;
+            let mut f = std::fs::File::create(d.mine().join("new.tex")).unwrap();
+            for _ in 0..20 {
+                f.write_all(b"line\n").unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        d.sync(&[]);
+    });
+    d.synced(&[]);
+    let all = d.raw(
+        &d.dir.join("overleaf.git"),
+        &["log", "--format=%h", "master", "--", "new.tex"],
+    );
+    assert_eq!(all.lines().count(), 1);
+}
+
+/// The user’s own git at work while the sync waits for Overleaf.
+#[test]
+fn branch_or_merge_during_the_sync() {
+    for what in ["switch -q private", "merge private"] {
+        let mut d = Desk::new();
+        let me = ["-c", "user.name=x", "-c", "user.email=x@x.invalid"];
+        d.raw(&d.mine(), &["switch", "-qc", "private"]);
+        d.write("main.tex", PAPER.replace("two", "PRIVATE"));
+        d.raw(&d.mine(), &[&me[..], &["commit", "-qam", "x"]].concat());
+        d.raw(&d.mine(), &["switch", "-q", "master"]);
+        d.write("main.tex", PAPER.replace("two", "two mine"));
+        d.synced(&[]);
+        d.they_look();
+        d.they_write("other.tex", "x");
+        d.they_send();
+        d.write("new.tex", "new\n");
+        let (mine, env) = (d.mine(), d.git.env.clone());
+        d.git.at_step = once("fetched", move || {
+            let args = me.into_iter().chain(what.split(' '));
+            let _ = Command::new("git")
+                .args(args)
+                .current_dir(mine)
+                .envs(env)
+                .output();
+        });
+        assert!(matches!(d.sync(&[]).state, State::Failed(_)), "{what}");
+        assert_eq!(d.on_overleaf("main.tex"), PAPER.replace("two", "two mine"));
+    }
+}
+
+#[test]
+fn conflict_marks_are_not_sent() {
+    let d = Desk::new();
+    let marks = "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n";
+    d.write("main.tex", format!("{PAPER}{marks}"));
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("conflict marks")));
+    d.raw(
+        &d.mine(),
+        &[
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x",
+            "commit",
+            "-qam",
+            "x",
+        ],
+    );
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("conflict marks")));
+    assert_eq!(d.on_overleaf("main.tex"), PAPER);
+    d.write("main.tex", PAPER.replace("two", "two mine"));
+    d.synced(&[]);
+}
+
+#[test]
+fn links_in_place_of_files() {
+    use std::os::unix::fs::symlink;
+    let d = Desk::new();
+    d.they_write("fig.pdf", "fig");
+    d.they_write("figs/a.png", "a");
+    d.they_send();
+    d.synced(&[]);
+    let (mine, out) = (d.mine(), d.dir.join("analysis"));
+    std::fs::create_dir(&out).unwrap();
+    for (name, f) in [("fig.pdf", "fig.pdf"), ("figs", "figs/a.png")] {
+        std::fs::rename(mine.join(name), out.join(name)).unwrap();
+        symlink(out.join(name), mine.join(name)).unwrap();
+        assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("link")));
+        assert!(d.files_on_overleaf().contains(&f.to_string()));
+        std::fs::remove_file(mine.join(name)).unwrap();
+        std::fs::rename(out.join(name), mine.join(name)).unwrap();
+        d.synced(&[]);
+    }
+    // a folder of theirs where a link is here: nothing is written through it
+    symlink(&out, mine.join("more")).unwrap();
+    d.they_write("more/b.png", "b");
+    d.they_send();
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("link")));
+    assert!(!out.join("b.png").exists());
+}
+
+/// Received only in part, and then taken back by the co-author.
+#[test]
+fn a_folder_that_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Desk::new();
+    d.they_write("a.tex", PAPER);
+    d.they_write("sub/b.tex", PAPER);
+    d.they_send();
+    d.synced(&[]);
+    let allow = |mode| {
+        let all = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(d.mine().join("sub"), all).unwrap()
+    };
+    allow(0o555);
+    for text in [PAPER.replace("five\n", ""), PAPER.to_string()] {
+        d.they_write("a.tex", &text);
+        d.they_write("sub/b.tex", &text);
+        d.they_send();
+        assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("sub/b.tex")));
+    }
+    allow(0o755);
+    d.synced(&[]);
+    assert_eq!(d.on_overleaf("a.tex"), PAPER);
+    assert_eq!(d.read("a.tex"), PAPER);
+}
+
+#[test]
+fn token_in_the_link() {
+    let d = Desk::new();
+    let url = format!("https://git:SECRET@git.overleaf.com/{ID}");
+    d.raw(&d.mine(), &["config", "remote.origin.url", &url]);
+    d.write("main.tex", PAPER.replace("two", "two mine"));
+    d.synced(&[]);
+    assert!(!d.read(".git/config").contains("SECRET"));
+    let kept = std::fs::read_to_string(d.dir.join("tokens")).unwrap();
+    assert_eq!(kept, "https://git:SECRET@git.overleaf.com\n");
 }
 
 #[test]
