@@ -375,24 +375,20 @@ impl Workspace {
                 cx,
             );
         });
-        let enter = ok.clone();
-        self._dialog_subs =
-            vec![
-                cx.subscribe_in(&token, window, move |_, _, ev: &InputEvent, window, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. }) {
-                        enter(window, cx);
-                    }
-                }),
-            ];
         let first = std::cell::Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
             if first.replace(false) {
                 token.focus_handle(cx).focus(window, cx);
             }
-            let ok = ok.clone();
+            let (ok, enter) = (ok.clone(), ok.clone());
             dialog
                 .title("Overleaf access token")
                 .w(px(420.0))
+                // Enter: the dialog closes itself when the token is kept
+                .on_ok(move |_, window, cx| {
+                    enter(window, cx);
+                    false
+                })
                 .child(
                     div()
                         .flex()
