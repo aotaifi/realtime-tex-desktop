@@ -33,12 +33,24 @@ try() { # name x y letters
   osascript -e "tell application \"System Events\" to keystroke \"$4\""; sleep 3
   state "$1"; shot "$1-typed"
 }
-try top 400 420 qqq
-try lower 400 560 www
-cliclick "m:400,500"
-osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 2
-osascript -e 'tell application "System Events" to keystroke "e" using {command down, shift down}'; sleep 5; shot source
-try page 750 420 zzz
-try page-lower 750 560 vvv
+cat > scroll.swift <<'P'
+import CoreGraphics
+import Foundation
+for _ in 0..<15 {
+  CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 300, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+  usleep(30000)
+}
+P
+swiftc scroll.swift -o scroll
+up() { cliclick "m:$1,500"; ./scroll; sleep 2; }
+try own 400 295 qqq
+up 400; shot top
+try alpha 400 508 www
+shot main-before
+try main 250 377 vvv
+osascript -e 'tell application "System Events" to keystroke "e" using {command down, shift down}'; sleep 5
+up 750; shot source
+try beside 800 508 zzz
 osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 3
+state saved
 for f in main alpha beta gamma; do echo "$f: $(diff before/$f.tex proj/$f.tex | grep '^>' | grep -o '[qwzv]\{3\}' | tr '\n' ' ')"; done
