@@ -114,7 +114,14 @@ impl Doc {
     }
 
     /// The file looked at: a change someone else made is taken in, or asked about.
-    pub fn check_disk(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // text being composed in an open box is the input method's: after it
+        let composing = |s: &mut EditorState, cx: &mut Context<EditorState>| {
+            s.marked_text_range(window, cx).is_some()
+        };
+        if self.active.is_some() && self.input.update(cx, composing) {
+            return;
+        }
         let path = self.root.join(&self.path);
         let now = stamp(&path);
         if now.is_none() || now == self.disk.stamp {
@@ -226,6 +233,8 @@ impl Doc {
             let _ = window.update(cx, |_, window, cx| {
                 let _ = doc.update(cx, |d, cx| {
                     d.input.update(cx, |s, cx| {
+                        // (a save does not wait for an input method: what it has is text now)
+                        s.unmark_text(window, cx);
                         let sel = s.selected_range();
                         for (gone, new) in &in_box {
                             s.set_selected_range(gone.clone(), cx);
@@ -288,7 +297,9 @@ impl Doc {
             self.change_to(&settle(&pieces, choice), cx);
         }
         self.dirty = self.source != self.disk.text;
-        let _ = std::fs::remove_file(self.aside());
+        if let Some(aside) = self.aside.take() {
+            let _ = std::fs::remove_file(aside);
+        }
         self.status = match choice {
             Choice::Mine => format!("Keeping your version of those lines of {}", self.path),
             Choice::Theirs => format!("Keeping the other version of those lines of {}", self.path),
@@ -297,9 +308,19 @@ impl Doc {
         cx.notify();
     }
 
-    /// Where edits are put that cannot be saved.
-    fn aside(&self) -> PathBuf {
-        self.root.join(format!("{}.mine", self.path))
+    /// Where edits are put that cannot be saved: a file of their own, never one kept before.
+    fn aside(&mut self) -> PathBuf {
+        let free = || {
+            let name = |n: usize| match n {
+                1 => format!("{}.mine", self.path),
+                n => format!("{}.{n}.mine", self.path),
+            };
+            let mut all = (1..).map(|n| self.root.join(name(n)));
+            all.find(|p| !p.exists()).unwrap_or_default()
+        };
+        let aside = self.aside.clone().unwrap_or_else(free);
+        self.aside = Some(aside.clone());
+        aside
     }
 
     /// Saved, or with a conflict not decided yet, put in `<file>.mine`.
@@ -366,6 +387,8 @@ impl Doc {
             return false;
         };
         self.disk.stamp = now;
+        // what is typed in an open box is part of what is here
+        self.sync_box(true, cx);
         // only touched, or already what is here: nothing to lose
         if text == self.disk.text || text == self.source {
             self.disk.text = text;

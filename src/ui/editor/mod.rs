@@ -427,6 +427,8 @@ pub struct Doc {
     pub tex: bool,
     pub source: String,
     pub dirty: bool,
+    /// Where unsaved edits were put aside, while a conflict is not decided.
+    aside: Option<PathBuf>,
     /// The file as last read or written here, to tell a change someone else made.
     disk: disk::Disk,
     /// The file's text after a change made on disk while there were unsaved edits here: the
@@ -655,6 +657,7 @@ impl Doc {
             tex,
             source: String::new(),
             dirty: false,
+            aside: None,
             disk: Default::default(),
             conflict: None,
             _watch: Task::ready(()),

@@ -198,6 +198,7 @@ impl Workspace {
                 this.overleaf_done(
                     round.unwrap_or(Round {
                         received: vec![],
+                        added: vec![],
                         held: vec![],
                         sent: false,
                         state: State::Failed("The sync stopped unexpectedly".into()),
@@ -227,7 +228,7 @@ impl Workspace {
         o.state = Some(round.state);
         o.held = round.held;
         // an open file takes its own change in; the pages made from any other need a full run
-        self.follow_files(&round.received, cx);
+        self.follow_files(&round.added, cx);
         let open: Vec<String> = self.tabs.iter().map(|d| d.read(cx).path.clone()).collect();
         if round.received.iter().any(|f| !open.contains(f)) {
             self.resources.lock().unwrap().forget_images();
@@ -240,14 +241,14 @@ impl Workspace {
 
     /// Files open here that a co-author renamed are followed to their new names; those deleted are
     /// closed, unsaved edits kept beside where they were.
-    fn follow_files(&mut self, received: &[String], cx: &mut Context<Self>) {
+    fn follow_files(&mut self, added: &[String], cx: &mut Context<Self>) {
         for d in self.tabs.clone() {
             if !d.read(cx).gone() {
                 continue;
             }
             let old = d.read(cx).path.clone();
             let end = |p: &str| p.rsplit('.').next().unwrap_or_default().to_string();
-            let new = received
+            let new = added
                 .iter()
                 .filter(|p| end(p) == end(&old))
                 .filter(|p| !self.tabs.iter().any(|t| t.read(cx).path == **p))

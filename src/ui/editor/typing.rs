@@ -256,7 +256,10 @@ impl Doc {
 
     /// Put the caret at `off`, ending any typing step there.
     pub(super) fn set_caret(&mut self, off: usize, cx: &mut Context<Self>) {
-        let off = off.min(self.source.len());
+        let mut off = off.min(self.source.len());
+        while !self.source.is_char_boundary(off) {
+            off -= 1;
+        }
         self.selected = None;
         self.caret = Some(Caret {
             off,

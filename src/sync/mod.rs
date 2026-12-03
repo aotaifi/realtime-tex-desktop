@@ -32,6 +32,8 @@ pub fn writing() -> std::sync::MutexGuard<'static, ()> {
 pub struct Round {
     /// The files that changed in the folder (relative to it), whatever came after.
     pub received: Vec<String>,
+    /// Those of them that are new here (a renamed file’s new name, say).
+    pub added: Vec<String>,
     /// New files that stay here: of a kind papers don’t have, with a name that says secret, ignored
     /// by git, or links.
     pub held: Vec<String>,

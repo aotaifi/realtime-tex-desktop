@@ -44,6 +44,7 @@ pub fn is_project(git: &Git, root: &Path) -> bool {
 pub fn sync(git: &Git, root: &Path, answers: &[(Question, Choice)]) -> Round {
     let mut round = Round {
         received: vec![],
+        added: vec![],
         held: vec![],
         sent: false,
         state: State::Synced,
@@ -163,6 +164,8 @@ impl<'a> Folder<'a> {
                     why = e;
                     continue;
                 }
+                let added = tree.keys().filter(|p| !old.contains_key(*p));
+                round.added.extend(added.cloned());
                 let names = old
                     .keys()
                     .chain(tree.keys().filter(|p| !old.contains_key(*p)));
