@@ -98,6 +98,8 @@ pub struct ByteRange {
 #[derive(Deserialize, Clone, Debug)]
 pub struct Unit {
     pub uid: i64,
+    /// `par`, `env` or `heading`.
+    pub kind: String,
     pub file: Option<String>,
     pub first_line: usize,
 }

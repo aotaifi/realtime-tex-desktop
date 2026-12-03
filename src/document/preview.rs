@@ -250,32 +250,50 @@ impl Preview {
             .collect()
     }
 
-    /// The page lines of unit `unit`.
-    pub fn lines_of(&self, unit: i64) -> Vec<PlacedRow> {
-        let mut out = vec![];
-        for (&page, dl) in &self.pages {
-            if dl.lines.iter().any(|l| l.unit == Some(unit)) {
-                let (mut rows, ..) = self.page_parts(page);
-                rows.retain(|r| r.dl.lines[r.line].unit == Some(unit));
-                out.extend(rows.into_iter().map(|r| placed(page, r)));
+    /// What `page` draws, each line with its unit. A paragraph typeset live since the layout has
+    /// the unit it had there.
+    fn lines_on(&self, page: u32) -> Vec<(Option<i64>, PlacedRow)> {
+        let own = self.page_parts(page).0.into_iter();
+        let mut out: Vec<_> = own
+            .map(|r| (r.dl.lines[r.line].unit, placed(page, r)))
+            .collect();
+        for (id, ov) in &self.overlays {
+            let was = self.placements.get(id).into_iter().flatten();
+            let unit = was.map(|f| f.page).find_map(|p| {
+                let lines = self.own_lines(p, *id).into_iter();
+                lines.filter_map(|i| self.pages[&p].lines[i].unit).next()
+            });
+            // (new text, of no unit yet, is this file's)
+            if unit.is_some() {
+                let rows = self.overlay_rows(ov, Some(page)).into_iter();
+                out.extend(rows.map(|(p, r)| (unit, placed(p, r))));
             }
         }
         out
     }
 
-    /// The line at (`x`, `y`) sp on `page`, as the last layout has it.
-    pub fn line_at(&self, page: u32, x: f64, y: f64) -> Option<PlacedRow> {
+    /// The lines of unit `unit`.
+    pub fn lines_of(&self, unit: i64) -> Vec<PlacedRow> {
+        let has = |dl: &DisplayList| dl.lines.iter().any(|l| l.unit == Some(unit));
+        let pages = self.pages.iter().filter(|(_, dl)| has(dl));
+        pages
+            .flat_map(|(&page, _)| self.lines_on(page))
+            .filter(|l| l.0 == Some(unit))
+            .map(|l| l.1)
+            .collect()
+    }
+
+    /// The line at (`x`, `y`) sp on `page`, and its unit.
+    pub fn line_at(&self, page: u32, x: f64, y: f64) -> Option<(Option<i64>, PlacedRow)> {
         let near = 2.0 * 65536.0;
         let off = |r: &PlacedRow| ((r.bbox[1] + r.bbox[3]) / 2.0 - y).abs();
-        self.page_parts(page)
-            .0
+        self.lines_on(page)
             .into_iter()
-            .map(|r| placed(page, r))
-            .filter(|r| {
+            .filter(|(_, r)| {
                 let [l, t, rt, b] = r.bbox;
                 x >= l - near && x <= rt + near && y >= t - near && y <= b + near
             })
-            .min_by(|a, b| off(a).total_cmp(&off(b)))
+            .min_by(|a, b| off(&a.1).total_cmp(&off(&b.1)))
     }
 
     /// Page lines of units the layout does not place (rtex places only units it can typeset
@@ -308,7 +326,7 @@ impl Preview {
     }
 }
 
-fn placed(page: u32, row: Row) -> PlacedRow {
+pub(super) fn placed(page: u32, row: Row) -> PlacedRow {
     let l = &row.dl.lines[row.line];
     let (x, y) = (l.x + row.dx, l.y + row.dy);
     PlacedRow {

@@ -128,11 +128,29 @@ impl Doc {
         self.check_disk(window, cx);
     }
 
+    /// The text of another file of the document, as rtex has it.
+    pub(super) fn other(&self, file: &str) -> Option<&String> {
+        self.others.get(file).map(|o| &o.text)
+    }
+
     /// The document’s other files looked at: what another tab, a co-author or another program wrote
     /// there goes to rtex, which reads each only when it first meets it.
     pub(super) fn poll_others(&mut self) {
         self.others_at = Instant::now();
         let Some(r) = self.rtex.as_mut() else { return };
+        // LaTeX looks in the main file's folder first
+        let dir = r.main.rfind('/').map_or("", |i| &r.main[..=i]).to_string();
+        let root = self.root.clone();
+        let named = |text: &str| -> Vec<String> {
+            let files = engine::inputs(text).into_iter().map(|i| i.1);
+            files
+                .map(|f| {
+                    Some(format!("{dir}{f}"))
+                        .filter(|b| root.join(b).is_file())
+                        .unwrap_or(f)
+                })
+                .collect()
+        };
         let mut seen = HashSet::new();
         let mut todo = vec![r.main.clone()];
         while let Some(f) = todo.pop() {
@@ -140,7 +158,7 @@ impl Doc {
                 continue;
             }
             if f == self.path {
-                todo.extend(engine::inputs(&self.source).into_iter().map(|i| i.1));
+                todo.extend(named(&self.source));
                 continue;
             }
             let file = self.root.join(&f);
@@ -158,7 +176,7 @@ impl Doc {
                     (o.text, o.stamp) = (text, now);
                 }
             }
-            todo.extend(engine::inputs(&o.text).into_iter().map(|i| i.1));
+            todo.extend(named(&o.text));
         }
     }
 

@@ -140,39 +140,48 @@ pub fn blocks(spans: &[Span], src: &str, preview: &Preview) -> Vec<Block> {
         if whole.is_empty() {
             continue;
         }
-        let segs = if sp.kind == "Body" {
-            split_display_math(src, whole.clone())
-        } else {
-            vec![]
-        };
-        // runs of rows with the same display flag, matched to the pieces in order
-        let mut runs: Vec<(bool, Vec<PlacedRow>)> = vec![];
-        for r in rows.iter().cloned() {
-            match runs.last_mut() {
-                Some((d, v)) if *d == r.display => v.push(r),
-                _ => runs.push((r.display, vec![r])),
-            }
-        }
-        if segs.len() > 1
-            && runs.len() == segs.len()
-            && runs.iter().zip(&segs).all(|((d, _), (_, m))| d == m)
-        {
-            for ((_, rows), (range, _)) in runs.into_iter().zip(segs) {
-                out.push(Block {
+        out.extend(
+            pieces(src, whole, sp.kind == "Body", rows)
+                .into_iter()
+                .map(|(range, rows)| Block {
                     span: sp.id,
                     range,
                     rows,
-                });
-            }
-        } else {
-            out.push(Block {
-                span: sp.id,
-                range: whole,
-                rows,
-            });
-        }
+                }),
+        );
     }
     out
+}
+
+/// `whole` of `src`, which printed `rows`, as blocks: running text (`body`) split at its display
+/// formulas, where the rows tell which lines are whose.
+pub fn pieces(
+    src: &str,
+    whole: Range<usize>,
+    body: bool,
+    rows: Vec<PlacedRow>,
+) -> Vec<(Range<usize>, Vec<PlacedRow>)> {
+    let segs = if body {
+        split_display_math(src, whole.clone())
+    } else {
+        vec![]
+    };
+    // runs of rows with the same display flag, matched to the pieces in order
+    let mut runs: Vec<(bool, Vec<PlacedRow>)> = vec![];
+    for r in rows.iter().cloned() {
+        match runs.last_mut() {
+            Some((d, v)) if *d == r.display => v.push(r),
+            _ => runs.push((r.display, vec![r])),
+        }
+    }
+    if segs.len() > 1
+        && runs.len() == segs.len()
+        && runs.iter().zip(&segs).all(|((d, _), (_, m))| d == m)
+    {
+        let rows = runs.into_iter().map(|r| r.1);
+        return segs.into_iter().map(|s| s.0).zip(rows).collect();
+    }
+    vec![(whole, rows)]
 }
 
 /// Whether `text` is only `\input`/`\include` commands, bare or in `\IfFileExists`, and comments:
