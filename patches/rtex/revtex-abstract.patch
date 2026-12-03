@@ -1,0 +1,91 @@
+diff --git a/crates/rtex-core/src/session/engine_results.rs b/crates/rtex-core/src/session/engine_results.rs
+index b8c5f0c..ffaa5b4 100644
+--- a/crates/rtex-core/src/session/engine_results.rs
++++ b/crates/rtex-core/src/session/engine_results.rs
+@@ -230,6 +230,13 @@ fn place_and_send(
+     if !cr.images.is_empty() {
+         dl.images = cr.images.clone();
+     }
++    // text that typesets no rows here is printed elsewhere (an abstract a class sets into a box
++    // for \maketitle), and an empty update would say it is gone
++    if dl.lines.is_empty() && req.expected_rows > 0 && !crate::eligibility::labels_only(&req.source)
++    {
++        demote_span(s, &req, "the unit typesets no rows of its own");
++        return;
++    }
+     let rows: Vec<(i64, i64)> = dl.lines.iter().map(|l| (l.x, l.y)).collect();
+     let (fragments, mut stale) = place_rows(s, &req, &rows);
+     // a placement that lands off its page is a bad guess (a borrowed anchor on another page,
+diff --git a/crates/rtex-core/src/session/route.rs b/crates/rtex-core/src/session/route.rs
+index c8f3867..5efc771 100644
+--- a/crates/rtex-core/src/session/route.rs
++++ b/crates/rtex-core/src/session/route.rs
+@@ -100,7 +100,8 @@ impl Session {
+                         UnitShape::Env(n) => !crate::eligibility::FLOAT_ENVS.contains(&n.as_str()),
+                         UnitShape::Heading(_) => false,
+                     }
+-                    && (!needs_probe || cache_vouched);
++                    && (!needs_probe || cache_vouched)
++                    && !title_material(&shape, text, &fb.text[span.range.end..]);
+                 pics_required = needs_probe && derivable;
+                 if !derivable && needs_probe {
+                     reasons.push("unverified: no layout unit to compare with".into());
+@@ -415,6 +416,13 @@ impl Session {
+     }
+ }
+ 
++/// Is a unit the layout does not know part of the title block, which only a pass can place: the
++/// `\maketitle` itself, or an abstract before it, which classes such as revtex print with it?
++fn title_material(shape: &UnitShape, text: &str, after: &str) -> bool {
++    text.contains("\\maketitle")
++        || *shape == UnitShape::Env("abstract".into()) && after.contains("\\maketitle")
++}
++
+ /// What the layout's unit says against the live path: capture facts the engine cannot replay,
+ /// a shape other than the source's, a spent time budget or a quarantine.
+ fn unit_refusals(
+diff --git a/tex/latex/rtex-capture.sty b/tex/latex/rtex-capture.sty
+index d74e159..85ad2d1 100644
+--- a/tex/latex/rtex-capture.sty
++++ b/tex/latex/rtex-capture.sty
+@@ -19,8 +19,12 @@
+ \def\rtex@outend{\directlua{rtex_capture.output_end()}}
+ \AddToHook{cmd/@outputpage/before}{\rtex@outbegin}
+ \AddToHook{cmd/@outputpage/after}{\rtex@outend}
+-% the whole output routine, as packages left it
+-\AddToHook{begindocument/end}{\output\expandafter{\expandafter\rtex@outbegin\the\output\rtex@outend}}
++% The whole output routine, as packages left it. Through the primitive, which \output still is
++% here, before the class: revtex (ltxgrid) makes \output a token register that its dispatcher runs
++% for ordinary pages only, so a wrapper there misses the two-column page boxes it builds when the
++% grid changes or the last page is balanced.
++\let\rtex@output\output
++\AddToHook{begindocument/end}{\rtex@output\expandafter{\expandafter\rtex@outbegin\the\rtex@output\rtex@outend}}
+ \AddToHook{cmd/@afterheading/before}{\directlua{rtex_capture.afterheading()}}
+ \AddToHook{enddocument/afterlastpage}{\directlua{rtex_capture.finish()}}
+ % Unit boundaries: block environments and sectioning commands. Extra block environments
+diff --git a/tex/latex/rtex-serve-patches.tex b/tex/latex/rtex-serve-patches.tex
+index fc54426..54e4adf 100644
+--- a/tex/latex/rtex-serve-patches.tex
++++ b/tex/latex/rtex-serve-patches.tex
+@@ -199,4 +199,21 @@
+ %    margin_note), which makes the result say that the page builder places part of the unit.
+ \AddToHook{cmd/marginpar/before}{\directlua{rtex_serve.margin_note()}}
+ %
++% 7. revtex. The abstract is set into \absbox, which \maketitle (a unit of its own) prints: it
++%    is unpacked where the environment ends, so the unit box has the lines the full run put on
++%    the page. The column grid changes through messages to the output routine, carried by a box
++%    with nothing in it; no output routine sees the unit box, where that box would stay as a
++%    row. \prevdepth ends up as the message leaves it. Text of footnotes that \maketitle (in the
++%    abstract) or the bibliography prints is in no insert here; it is counted as one, like a
++%    margin note.
++\ifcsname frontmatter@abstract@produce\endcsname
++  \AddToHook{env/abstract/after}{\unvbox\absbox\global\let\mini@notes\@empty}%
++  \let\rtex@mini@note\mini@note
++  \def\mini@note{\directlua{rtex_serve.margin_note()}\rtex@mini@note}%
++  \long\def\@endnotetext#1{\directlua{rtex_serve.margin_note()}}%
++\fi
++\ifcsname @execute@message\endcsname
++  \long\def\@execute@message#1#2{\ifvmode\ifdim\prevdepth<\z@\prevdepth\z@\fi\fi}%
++\fi
++%
+ \makeatother
