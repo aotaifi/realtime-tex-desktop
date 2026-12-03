@@ -45,6 +45,8 @@ pub struct Rtex {
     stdin: ChildStdin,
     /// The file edited (relative to the root): the main file, or one it \input's.
     file: String,
+    /// The file LaTeX runs.
+    pub main: String,
 }
 
 impl Rtex {
@@ -116,6 +118,7 @@ impl Rtex {
             child,
             stdin,
             file: file.to_string(),
+            main,
         })
     }
 
@@ -130,6 +133,11 @@ impl Rtex {
     pub fn edit(&mut self, start: usize, end: usize, text: &str) {
         let path = self.file.clone();
         self.send(json!({"cmd": "edit", "path": path, "start": start, "end": end, "text": text}));
+    }
+
+    /// Another file of the document has a new text: rtex reads each only once.
+    pub fn set_document(&mut self, path: &str, text: &str) {
+        self.send(json!({"cmd": "set_document", "path": path, "text": text}));
     }
 
     /// Typeset the whole document to a PDF at `out`; answered by a PdfExported event.
@@ -207,6 +215,31 @@ pub(super) fn find_binary() -> Option<PathBuf> {
         return Some(p);
     }
     super::download::downloaded()
+}
+
+/// The files `text` brings in, as rtex names them.
+pub fn inputs(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    for line in text.lines() {
+        let comment = line
+            .match_indices('%')
+            .find(|(i, _)| !line[..*i].ends_with('\\'));
+        let line = &line[..comment.map_or(line.len(), |(i, _)| i)];
+        for cmd in ["\\input{", "\\include{", "\\subfile{"] {
+            for (at, _) in line.match_indices(cmd) {
+                let rest = &line[at + cmd.len()..];
+                let name = rest[..rest.find('}').unwrap_or(0)].trim().trim_matches('"');
+                let name = name.strip_prefix("./").unwrap_or(name);
+                if name.is_empty() || name.starts_with('/') || name.contains("..") {
+                    continue;
+                }
+                let last = name.rsplit('/').next().unwrap_or(name);
+                let end = if last.contains('.') { "" } else { ".tex" };
+                out.push(format!("{name}{end}"));
+            }
+        }
+    }
+    out
 }
 
 /// The project's main file: main.tex, else the first .tex at its top with \documentclass.

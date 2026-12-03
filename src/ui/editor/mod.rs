@@ -431,6 +431,8 @@ pub struct Doc {
     aside: Option<PathBuf>,
     /// The file as last read or written here, to tell a change someone else made.
     disk: disk::Disk,
+    others: HashMap<String, disk::Other>,
+    others_at: Instant,
     /// The file's text after a change made on disk while there were unsaved edits here: the
     /// user has not chosen yet which version stays.
     pub conflict: Option<String>,
@@ -659,6 +661,8 @@ impl Doc {
             dirty: false,
             aside: None,
             disk: Default::default(),
+            others: HashMap::new(),
+            others_at: Instant::now(),
             conflict: None,
             _watch: Task::ready(()),
             status: String::new(),
@@ -788,6 +792,8 @@ impl Doc {
                 self.spans_pending = 1;
                 (self.edits_sent, self.first_revision) = (0, None);
                 self.rtex = Some(r);
+                self.others.clear();
+                self.poll_others();
                 self.status = "Typesetting…".into();
                 if std::mem::take(&mut self.engine_failed) {
                     self.notices.push(Notice::EngineRunning);
