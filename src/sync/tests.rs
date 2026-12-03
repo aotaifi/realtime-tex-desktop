@@ -352,6 +352,98 @@ fn renamed_on_both_sides() {
     assert_eq!(d.read("b.tex"), PAPER.replace("four", "four theirs"));
 }
 
+/// The same, where one side’s new name is a folder on the other.
+#[test]
+fn renamed_to_a_file_and_a_folder() {
+    let d = Desk::new();
+    std::fs::remove_file(d.mine().join("main.tex")).unwrap();
+    d.write("a", PAPER.replace("four", "four mine"));
+    d.write("a.tex", PAPER.replace("four", "four mine"));
+    d.synced(&[]);
+    d.they_look();
+    std::fs::remove_file(d.mine().join("a.tex")).unwrap();
+    d.write("b.tex/c.tex", PAPER.replace("four", "four mine again"));
+    d.raw(&d.dir.join("theirs"), &["mv", "a.tex", "b.tex"]);
+    d.they_write("b.tex", PAPER.replace("four", "four theirs"));
+    d.they_send();
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("b.tex/c.tex")));
+    std::fs::rename(d.mine().join("b.tex"), d.mine().join("b")).unwrap();
+    d.synced(&[]);
+    assert!(d.on_overleaf("b/c.tex").contains("four mine again"));
+    assert!(d.read("b.tex").contains("four theirs"));
+}
+
+#[test]
+fn renamed_on_both_sides_and_not_edited() {
+    let d = Desk::new();
+    std::fs::rename(d.mine().join("main.tex"), d.mine().join("a.tex")).unwrap();
+    d.raw(&d.dir.join("theirs"), &["mv", "main.tex", "b.tex"]);
+    d.they_send();
+    d.synced(&[]);
+    assert_eq!(d.files_on_overleaf(), ["a.tex", "b.tex"]);
+}
+
+/// `main.tex` renamed and edited on both sides, and more beside it.
+fn rename_both(d: &Desk) {
+    std::fs::remove_file(d.mine().join("main.tex")).unwrap();
+    d.write("a.tex", PAPER.replace("four", "four mine"));
+    d.raw(&d.dir.join("theirs"), &["mv", "main.tex", "b.tex"]);
+    d.they_write("b.tex", PAPER.replace("four", "four theirs"));
+}
+
+#[test]
+fn renamed_beside_a_second_copy() {
+    let d = Desk::new();
+    d.they_write("fig.png", b"\0old");
+    d.they_write("fig (Overleaf).png", b"\0old second");
+    d.they_send();
+    d.synced(&[]);
+    rename_both(&d);
+    d.write("fig.png", b"\0mine");
+    std::fs::remove_file(d.mine().join("fig (Overleaf).png")).unwrap();
+    d.they_write("fig.png", b"\0theirs");
+    d.they_write("fig (Overleaf).png", b"\0second, new");
+    d.they_send();
+    let q = d.asked(&[]);
+    d.synced(&q.into_iter().map(|q| (q, Choice::Both)).collect::<Vec<_>>());
+    let all = d.files_on_overleaf();
+    let texts: Vec<_> = all.iter().map(|f| d.on_overleaf(f)).collect();
+    for t in ["\0mine", "\0theirs", "\0second, new"] {
+        assert!(texts.iter().any(|x| x == t), "{t:?} is lost: {all:?}");
+    }
+}
+
+/// A Mac’s disk has no such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn renamed_beside_names_not_in_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = Desk::new();
+    rename_both(&d);
+    for n in [b"caf\xe9.tex", b"caf\xe8.tex"] {
+        let name = std::ffi::OsStr::from_bytes(n);
+        std::fs::write(d.dir.join("theirs").join(name), "words\n").unwrap();
+    }
+    d.they_send();
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("UTF-8")));
+    assert_eq!(d.files_on_overleaf().len(), 3);
+}
+
+#[test]
+fn renamed_beside_a_repository_against_a_file() {
+    let d = Desk::new();
+    rename_both(&d);
+    d.write("sub.tex", "my words\n");
+    let theirs = d.dir.join("theirs");
+    d.raw(&theirs, &["add", "-A"]);
+    let info = format!("160000,{},sub.tex", "1".repeat(40));
+    d.raw(&theirs, &["update-index", "--add", "--cacheinfo", &info]);
+    d.raw(&theirs, &["commit", "-qm", "theirs"]);
+    d.raw(&theirs, &["push", "-q", "origin", "HEAD:master"]);
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("sub.tex")));
+    assert_eq!(d.read("sub.tex"), "my words\n");
+}
+
 #[test]
 fn whole_files() {
     for choice in [Choice::Mine, Choice::Theirs, Choice::Both] {
@@ -838,7 +930,13 @@ fn what_is_sent() {
     d.raw(&d.mine(), &["init", "-q", "other repository"]);
     std::os::unix::fs::symlink("/etc/hosts", d.mine().join("link.tex")).unwrap();
     let bild = d.mine().join("figs/Schrödinger bild.png");
-    std::fs::hard_link(bild, d.mine().join("figs/Schro\u{308}dinger bild.png")).unwrap();
+    let other = d.mine().join("figs/Schro\u{308}dinger bild.png");
+    if cfg!(target_os = "macos") {
+        // one file there, whichever way it is spelled
+        std::fs::rename(bild, other).unwrap();
+    } else {
+        std::fs::hard_link(bild, other).unwrap();
+    }
     let r = d.synced(&[]);
     assert!(!r.sent && r.held.contains(&"link.tex".into()));
     // no name of this machine’s user went along
@@ -1102,11 +1200,18 @@ fn token_in_the_link() {
 fn names_that_differ_in_capitals() {
     let d = Desk::new();
     d.raw(&d.mine(), &["config", "core.ignorecase", "true"]);
+    // put into the commit by name: a Mac’s disk can’t hold both
+    let theirs = d.dir.join("theirs");
     d.they_write("Fig.png", "1");
-    d.they_write("fig.png", "2");
-    d.they_send();
+    d.raw(&theirs, &["add", "Fig.png"]);
+    let id = d.raw(&theirs, &["rev-parse", ":main.tex"]);
+    let info = format!("100644,{},fig.png", id.trim());
+    d.raw(&theirs, &["update-index", "--add", "--cacheinfo", &info]);
+    d.raw(&theirs, &["commit", "-qm", "theirs"]);
+    d.raw(&theirs, &["push", "-q", "origin", "HEAD:master"]);
     assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("capitals")));
-    d.raw(&d.dir.join("theirs"), &["mv", "fig.png", "other.png"]);
+    d.raw(&theirs, &["rm", "-q", "--cached", "fig.png"]);
+    d.they_write("other.png", "2");
     d.they_send();
     d.synced(&[]);
 }
