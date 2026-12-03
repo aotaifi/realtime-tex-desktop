@@ -3,6 +3,7 @@
 use super::protocol::{Msg, parse};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
+use std::ops::Range;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,8 @@ pub struct Rtex {
     stdin: ChildStdin,
     /// The file edited (relative to the root): the main file, or one it \input's.
     file: String,
+    /// The file LaTeX runs.
+    pub main: String,
 }
 
 impl Rtex {
@@ -116,6 +119,7 @@ impl Rtex {
             child,
             stdin,
             file: file.to_string(),
+            main,
         })
     }
 
@@ -130,6 +134,11 @@ impl Rtex {
     pub fn edit(&mut self, start: usize, end: usize, text: &str) {
         let path = self.file.clone();
         self.send(json!({"cmd": "edit", "path": path, "start": start, "end": end, "text": text}));
+    }
+
+    /// Another file of the document has a new text: rtex reads each only once.
+    pub fn set_document(&mut self, path: &str, text: &str) {
+        self.send(json!({"cmd": "set_document", "path": path, "text": text}));
     }
 
     /// Typeset the whole document to a PDF at `out`; answered by a PdfExported event.
@@ -214,6 +223,45 @@ pub(super) fn find_binary() -> Option<PathBuf> {
     super::download::downloaded()
 }
 
+/// The files `text` brings in, as rtex names them, each with its command's bytes.
+pub fn inputs(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut out = vec![];
+    for (at, _) in text.match_indices('\\') {
+        let rest = &text[at + 1..];
+        let Some(arg) = ["input", "include", "subfile"]
+            .iter()
+            .find_map(|c| rest.strip_prefix(c))
+        else {
+            continue;
+        };
+        let arg = arg.trim_start_matches(' ');
+        let (name, len) = match arg.strip_prefix('{') {
+            Some(a) => {
+                let name = &a[..a.find('}').unwrap_or(0)];
+                (name, name.len() + 2)
+            }
+            // plain TeX's `\input file`
+            None if rest.starts_with("input ") => {
+                let name = arg.split([' ', '\n', '\\', '}']).next().unwrap_or("");
+                (name, name.len())
+            }
+            None => continue,
+        };
+        let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let comment = text[line..at].replace("\\%", "").contains('%');
+        let file = name.trim().trim_matches('"');
+        let file = file.strip_prefix("./").unwrap_or(file);
+        if comment || file.is_empty() || file.starts_with('/') || file.contains("..") {
+            continue;
+        }
+        let last = file.rsplit('/').next().unwrap_or(file);
+        let ext = if last.contains('.') { "" } else { ".tex" };
+        let end = text.len() - arg.len() + len;
+        out.push((at..end, format!("{file}{ext}")));
+    }
+    out
+}
+
 /// The project's main file: main.tex, else the first .tex at its top with \documentclass.
 pub fn find_main(root: &Path) -> Option<String> {
     if root.join("main.tex").is_file() {
@@ -236,7 +284,7 @@ fn is_document(path: &Path) -> bool {
 /// The file LaTeX runs to typeset `file`: itself when it is a document, else the main file of
 /// its own folder when that brings it in (or the project has none at its top), else the project's.
 /// shortcut: matches only `\input{name}`/`\include{name}`; walk the \input tree if that misses
-pub fn main_for(root: &Path, file: &str) -> String {
+fn main_for(root: &Path, file: &str) -> String {
     if is_document(&root.join(file)) {
         return file.to_string();
     }

@@ -1,5 +1,6 @@
 // Text of another file on this one's pages: a click on it opens that file, on the same pages, with
 // the caret at the clicked word.
+use super::navigation::MARGIN;
 use super::*;
 use document::origin::{Place, Whole};
 
@@ -27,9 +28,8 @@ impl Doc {
     /// The document as LaTeX last read it: rtex keeps those files in its build folder.
     pub(super) fn whole(&self) -> Whole {
         let src = engine::build_dir(&self.root, &self.path).join("src");
-        Whole::new(&engine::main_for(&self.root, &self.path), &|f| {
-            std::fs::read_to_string(src.join(f)).ok()
-        })
+        let main = self.rtex.as_ref().map_or("", |r| &r.main);
+        Whole::new(main, &|f| std::fs::read_to_string(src.join(f)).ok())
     }
 
     /// After a click: if it was on text of another file, that is where to go.
@@ -64,10 +64,7 @@ impl Doc {
                 || text.contains("\\subfile")
                 || end && i + 1 == self.blocks.len()
         });
-        let own = |u: &engine::Unit| {
-            u.file.as_deref().map(|f| f.trim_start_matches("./")) == Some(self.path.as_str())
-        };
-        if !runs_on && self.units.iter().any(|u| Some(u.uid) == unit && own(u)) {
+        if !runs_on && self.own_units().any(|u| Some(u) == unit) {
             return None;
         }
         let lines = match unit {
@@ -92,6 +89,37 @@ impl Doc {
         }?;
         // (a .bbl is LaTeX's)
         (place.file != self.path && place.file.ends_with(".tex")).then_some(place)
+    }
+
+    /// The units of this file's text.
+    fn own_units(&self) -> impl Iterator<Item = i64> + '_ {
+        let own = |f: &str| f.trim_start_matches("./") == self.path;
+        self.units
+            .iter()
+            .filter(move |u| u.file.as_deref().is_some_and(own))
+            .map(|u| u.uid)
+    }
+
+    /// The pages of a file that another one brings in, at its own text: they begin with other
+    /// files'. Until it has been clicked or scrolled (a later layout can move that text).
+    pub(super) fn show_own_text(&mut self, cx: &mut Context<Self>) {
+        let here = self.scroll.offset();
+        let untouched = here == self.began_at
+            && self.arriving.is_none()
+            && self.active.is_none()
+            && self.selected.is_none()
+            // (Source mode puts it at the start)
+            && self.caret.as_ref().is_none_or(|c| c.off == 0);
+        if !untouched {
+            return;
+        }
+        let first = self.preview.run_on.into_iter().chain(self.own_units());
+        let line = first.flat_map(|u| self.preview.lines_of(u)).next();
+        let Some(line) = line else { return };
+        let top = self.page_y(line.page) + page_px(line.bbox[1], self.zoom) - MARGIN;
+        self.began_at = point(here.x, px(-top.max(0.0)));
+        self.scroll.set_offset(self.began_at);
+        cx.notify();
     }
 
     /// Come here from a click on this file's text on another one's pages.

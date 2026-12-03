@@ -40,7 +40,7 @@ fn open_ws(cx: &mut TestAppContext, dir: PathBuf, source: bool) -> (Ws, &mut Vis
 }
 
 fn shown(cx: &mut VisualTestContext, ws: &Ws) -> Entity<Doc> {
-    cx.read(|cx| ws.read(cx).doc().unwrap().clone())
+    cx.read(|cx| ws.read(cx).open_doc().unwrap())
 }
 
 /// Typeset, its units known and its pages on screen.
@@ -180,6 +180,14 @@ fn opens_and_types(cx: &mut TestAppContext, source: bool) {
         let now = std::fs::read_to_string(dir.join(format!("{f}.tex"))).unwrap();
         assert_eq!(now, text, "{f}.tex");
     }
+    // the main file's pages have it too, and a click there still finds its word
+    ws.update_in(cx, |ws, window, cx| ws.open("main.tex".into(), window, cx));
+    files::shown(cx, &main, "nexycks");
+    drawn(cx, &main);
+    let at = spot(cx, &main, "The second file", "wraps");
+    click(cx, at);
+    assert_eq!(cx.read(|cx| ws.read(cx).shown_file(cx)).unwrap(), "two.tex");
+    assert_eq!(at_caret(cx, &two), ("t wr".into(), "aps.".into()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -251,8 +259,64 @@ fn every_text_leads_to_its_file(cx: &mut TestAppContext) {
         assert!(d.source[start..].starts_with("\\["), "{start}");
         assert!(d.caret.is_none());
     });
-    let p = spot(cx, &three, "The main file", "sentence");
+    // from there, text of another included file, and of the main one
+    let p = spot(cx, &three, "The second file", "wraps");
+    click(cx, p);
+    let two = shown(cx, &ws);
+    assert_eq!(cx.read(|cx| two.read(cx).path.clone()), "two.tex");
+    assert_eq!(at_caret(cx, &two), ("t wr".into(), "aps.".into()));
+    drawn(cx, &two);
+    let p = spot(cx, &two, "The main file", "sentence");
     click(cx, p);
     assert_eq!(at_caret(cx, &main), ("sent".into(), "ence".into()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file that another one brings in opens with its own text at the top of the view, in Visual and
+/// in Source mode; one the reader has scrolled stays there.
+/// `cargo test --release an_included_file_opens_at_its_text -- --ignored --nocapture`.
+#[gpui_kit::test]
+#[ignore]
+fn an_included_file_opens_at_its_text(cx: &mut TestAppContext) {
+    let dir = project("included-start");
+    let long = MAIN.replace("\\input{one}", "\\newpage\n\\input{one}");
+    std::fs::write(
+        dir.join("main.tex"),
+        long.replace("\\input{parts", "\\newpage\n\\input{parts"),
+    )
+    .unwrap();
+    // pages after it, or the last one could not be scrolled up
+    std::fs::write(
+        dir.join("parts/three.tex"),
+        format!("{THREE}\n\\newpage\nEnd.\n"),
+    )
+    .unwrap();
+    let (ws, cx) = open_ws(cx, dir.clone(), false);
+    let main = shown(cx, &ws);
+    let top = |cx: &mut VisualTestContext, d: &Entity<Doc>| {
+        cx.read(|cx| d.read(cx).scroll.bounds().origin.y)
+    };
+    for (source, file, before) in [
+        (false, "parts/three.tex", "The third file"),
+        (true, "two.tex", "The second file"),
+    ] {
+        ws.update_in(cx, |ws, window, cx| ws.open(file.into(), window, cx));
+        let doc = shown(cx, &ws);
+        doc.update_in(cx, |d, window, cx| d.set_source_mode(source, window, cx));
+        drawn(cx, &doc);
+        let y = spot(cx, &doc, before, "file").y - top(cx, &doc);
+        assert!(y > px(0.0) && y < px(150.0), "{file}: its text at {y:?}");
+        // scrolled by the reader, it stays through the next layout
+        doc.update_in(cx, |d, window, cx| {
+            d.scroll.set_offset(point(px(0.0), px(-7.0)));
+            d.recompile(window, cx);
+        });
+        calm(cx, &doc);
+        drawn(cx, &doc);
+        let off = cx.read(|cx| doc.read(cx).scroll.offset().y);
+        assert_eq!(off, px(-7.0), "{file}");
+    }
+    let off = cx.read(|cx| main.read(cx).scroll.offset().y);
+    assert_eq!(off, px(0.0), "the main file begins at its first page");
     let _ = std::fs::remove_dir_all(&dir);
 }

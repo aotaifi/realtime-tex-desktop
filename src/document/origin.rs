@@ -3,7 +3,7 @@
 // file into the next (no blank line between them), so its words are looked up in the document as
 // LaTeX read it: the main file with the others in place of their \input's.
 use super::glyphmap::{self, GlyphText};
-use crate::engine::Unit;
+use crate::engine::{self, Unit};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -52,7 +52,7 @@ impl Whole {
         let ix = self.files.len();
         self.files.push((file.to_string(), text.clone()));
         let mut from = 0;
-        for (cmd, name) in inputs(&text) {
+        for (cmd, name) in engine::inputs(&text) {
             // LaTeX looks in the main file's folder; files that bring in each other end somewhere
             let beside = format!("{dir}{name}");
             let found = [beside, name]
@@ -231,46 +231,6 @@ fn phrase(text: &[char], index: usize) -> Option<(Vec<char>, usize)> {
     let lo = i.saturating_sub(1).min(words.len().checked_sub(3)?);
     let r = words[lo].start..words[lo + 2].end;
     (index < r.end).then(|| (text[r.clone()].to_vec(), index - r.start))
-}
-
-/// The files `text` brings in: the command's bytes and the file's name.
-fn inputs(text: &str) -> Vec<(Range<usize>, String)> {
-    let mut out = vec![];
-    for (at, _) in text.match_indices('\\') {
-        let rest = &text[at + 1..];
-        let Some(arg) = ["input", "include", "subfile"]
-            .iter()
-            .find_map(|c| rest.strip_prefix(c))
-        else {
-            continue;
-        };
-        let braced = arg.trim_start_matches(' ');
-        let name = match braced.strip_prefix('{') {
-            Some(a) => a.split_once('}').map(|(n, _)| (n, n.len() + 2)),
-            // plain TeX's `\input file`
-            None if rest.starts_with("input ") => braced
-                .split([' ', '\n', '\\', '}'])
-                .next()
-                .map(|n| (n, n.len())),
-            None => None,
-        };
-        let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
-        let comment = text[line..at].replace("\\%", "").contains('%');
-        let Some((name, len)) = name.filter(|_| !comment) else {
-            continue;
-        };
-        let end = text.len() - braced.len() + len;
-        let name = rel(name.trim());
-        let ext = if name.rsplit('/').next().is_some_and(|n| n.contains('.')) {
-            ""
-        } else {
-            ".tex"
-        };
-        if !name.is_empty() {
-            out.push((at..end, format!("{name}{ext}")));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

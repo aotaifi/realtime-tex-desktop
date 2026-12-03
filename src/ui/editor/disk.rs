@@ -39,6 +39,18 @@ impl Disk {
     }
 }
 
+/// How often the other files of the document are looked at.
+const POLL_OTHERS: Duration = Duration::from_millis(500);
+
+/// Another file of the document (the main one, or one it \\input's), as rtex has it.
+#[derive(Default)]
+pub(super) struct Other {
+    text: String,
+    stamp: Option<Stamp>,
+    /// As in `Disk`.
+    pending: Option<Stamp>,
+}
+
 fn stamp(path: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
@@ -104,6 +116,9 @@ impl Doc {
 
     /// A look for the watch: a change is let settle for one look first.
     fn poll_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.others_at.elapsed() >= POLL_OTHERS {
+            self.poll_others();
+        }
         let now = stamp(&self.root.join(&self.path));
         if now.is_some() && now != self.disk.stamp && self.disk.pending != now {
             self.disk.pending = now;
@@ -111,6 +126,40 @@ impl Doc {
         }
         self.disk.pending = None;
         self.check_disk(window, cx);
+    }
+
+    /// The document’s other files looked at: what another tab, a co-author or another program wrote
+    /// there goes to rtex, which reads each only when it first meets it.
+    pub(super) fn poll_others(&mut self) {
+        self.others_at = Instant::now();
+        let Some(r) = self.rtex.as_mut() else { return };
+        let mut seen = HashSet::new();
+        let mut todo = vec![r.main.clone()];
+        while let Some(f) = todo.pop() {
+            if seen.len() > 256 || !seen.insert(f.clone()) {
+                continue;
+            }
+            if f == self.path {
+                todo.extend(engine::inputs(&self.source).into_iter().map(|i| i.1));
+                continue;
+            }
+            let file = self.root.join(&f);
+            let now = stamp(&file);
+            let new = !self.others.contains_key(&f);
+            let o = self.others.entry(f.clone()).or_default();
+            if now.is_some() && now != o.stamp {
+                if !new && o.pending != now {
+                    o.pending = now;
+                } else if let Ok(text) = std::fs::read_to_string(&file) {
+                    if !new && text != o.text {
+                        r.set_document(&f, &text);
+                        self.edits_sent += 1;
+                    }
+                    (o.text, o.stamp) = (text, now);
+                }
+            }
+            todo.extend(engine::inputs(&o.text).into_iter().map(|i| i.1));
+        }
     }
 
     /// The file looked at: a change someone else made is taken in, or asked about.

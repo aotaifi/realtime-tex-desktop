@@ -371,7 +371,7 @@ impl Doc {
 }
 
 /// Room kept between what scrolls into view and the view's edge, in px.
-const MARGIN: f32 = 40.0;
+pub(super) const MARGIN: f32 = 40.0;
 
 /// The space beside the pages in their column (its padding), in px.
 pub(super) const COLUMN_PAD: f32 = 64.0;

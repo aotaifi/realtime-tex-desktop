@@ -108,6 +108,7 @@ impl Doc {
                 // (nothing goes before the main file's text)
                 if !self.source.contains("\\begin{document}") {
                     self.preview.run_on = self.whole().run_on(&self.units, &self.path);
+                    self.show_own_text(cx);
                 }
             }
             engine::Msg::Status(s) => self.status = s,
