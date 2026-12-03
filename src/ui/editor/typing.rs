@@ -680,6 +680,29 @@ impl Doc {
         });
     }
 
+    /// The code editor beside the pages made `gone` of the source read `text`: a new undo step
+    /// unless it continues the one typing is in.
+    pub(super) fn code_step(&mut self, gone: Range<usize>, text: &str) {
+        let delete = text.is_empty();
+        let typed = delete != gone.is_empty();
+        let goes_on = self.typing.take().filter(|t| {
+            typed
+                && t.delete == delete
+                && (t.end == gone.start || t.end == gone.end)
+                && t.at.elapsed() < STEP_PAUSE
+                && (delete || !caret::new_step(&t.text, text))
+        });
+        if goes_on.is_none() {
+            self.checkpoint();
+        }
+        self.typing = Some(Typing {
+            at: Instant::now(),
+            end: gone.start + text.len(),
+            text: goes_on.map_or(String::new(), |t| t.text) + text,
+            delete,
+        });
+    }
+
     /// Type `text` at the caret (escaped, so it prints as typed). `commit`: an input method's
     /// commit, an undo step of its own.
     pub(super) fn type_text(&mut self, text: &str, commit: bool, cx: &mut Context<Self>) {

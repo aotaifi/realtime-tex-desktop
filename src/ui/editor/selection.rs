@@ -75,7 +75,6 @@ impl Doc {
     /// Edit the block at source offset `off` (an outline heading).
     pub fn edit_at(&mut self, off: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.block_at(off) {
-            self.set_source_mode(false, window, cx);
             self.scroll_to(off, true, cx);
             self.activate(ix, 0, window, cx);
         }
@@ -175,7 +174,10 @@ impl Doc {
         self.leave(window, cx);
         self.selected = None;
         self.set_source_mode(true, window, cx);
-        self.code.update(cx, |s, cx| s.set_selected_range(r, cx));
+        self.code.update(cx, |s, cx| {
+            s.set_selected_range(r, cx);
+            s.focus(window, cx);
+        });
     }
 
     /// Edit blocks `lo..=hi` together in one box holding all their source.

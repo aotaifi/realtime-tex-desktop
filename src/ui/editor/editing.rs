@@ -399,8 +399,80 @@ impl Doc {
     /// An edit in the code editor: the whole file is its region.
     pub(super) fn on_code(&mut self, cx: &mut Context<Self>) {
         let new = self.code.read(cx).value().to_string();
+        if self.source_mode && new != self.source {
+            // one history with the pages beside it
+            let (old, text) = changed(&self.source, &new);
+            self.code_step(old, &new[text]);
+        }
         self.replace(0..self.source.len(), &new, cx);
+        // (the caret moving there ends no typing step)
+        let typing = self.typing.take();
         self.follow_code(cx);
+        self.typing = typing;
+    }
+
+    /// The code editor shows the file now: it is not .tex, or it is in Source mode.
+    fn code_shown(&self) -> bool {
+        !self.tex || self.source_mode
+    }
+
+    /// What was edited elsewhere (on the pages beside it, on disk, by undo) put into the code
+    /// editor: only what differs, so it stays where it was scrolled to.
+    fn code_catches_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.code.read(cx).value().to_string();
+        if !self.code_shown() || old == self.source {
+            return;
+        }
+        let (gone, new) = changed(&old, &self.source);
+        let text = self.source[new.clone()].to_string();
+        let mv = |o: usize| {
+            if o >= gone.end {
+                o + new.len() - gone.len()
+            } else {
+                o.min(new.end)
+            }
+        };
+        // Source mode: the caret on the pages, which an edit moves with its text, is where the
+        // editor's cursor goes
+        let caret = self.caret.as_ref().filter(|_| self.source_mode);
+        let caret = caret.map(|c| c.off..c.off);
+        let at = self.code.update(cx, |s, cx| {
+            let sel = s.selected_range();
+            s.set_selected_range(gone.clone(), cx);
+            // (`replace`, unlike typing, closes no bracket)
+            s.replace(text, window, cx);
+            s.set_selected_range(caret.unwrap_or(mv(sel.start)..mv(sel.end)), cx);
+            s.cursor()
+        });
+        self.code_at = Some(at);
+    }
+
+    /// Source mode, while the pages are being edited: the code editor's cursor (or selection)
+    /// follows theirs, and it scrolls there.
+    pub(super) fn code_follows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.code.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let at = match (&self.active, &self.caret) {
+            (Some(a), _) if a.panel == Some(Panel::Table) => a.range.start..a.range.start,
+            (Some(a), _) => {
+                let o = a.range.start + self.input.read(cx).cursor();
+                o..o
+            }
+            (None, Some(c)) => {
+                let a = c.anchor.unwrap_or(c.off);
+                a.min(c.off)..a.max(c.off)
+            }
+            (None, None) => return,
+        };
+        if at.end > self.source.len() || self.code.read(cx).selected_range() == at {
+            return;
+        }
+        let at = self.code.update(cx, |s, cx| {
+            s.set_selected_range(at, cx);
+            s.cursor()
+        });
+        self.code_at = Some(at);
     }
 
     /// Source mode: the caret on the pages where the code editor's cursor is, the pages
@@ -415,34 +487,14 @@ impl Doc {
             return;
         }
         let off = code.cursor();
+        // it has not moved by itself: the pages, edited beside it, keep their caret
+        if self.code_at == Some(off) {
+            return;
+        }
+        self.code_at = Some(off);
         if self.caret.as_ref().is_none_or(|c| c.off != off) {
             self.set_caret(off, cx);
         }
-    }
-
-    /// Source mode: a click on the pages puts the code editor's cursor on the source of the
-    /// character clicked (a formula, a picture: its block's start).
-    pub(super) fn jump_to_source(
-        &mut self,
-        page: u32,
-        pos: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((x, y, Some(bi))) = self.hit(page, pos) else {
-            return;
-        };
-        let off = self
-            .is_text_block(bi)
-            .then(|| self.map_of(bi, page))
-            .flatten()
-            .and_then(|m| m.stop_near(x, y).map(|i| m.stops[i].off))
-            .unwrap_or(self.blocks[bi].range.start);
-        self.code.update(cx, |s, cx| {
-            s.set_selected_range(off..off, cx);
-            s.focus(window, cx);
-        });
-        self.set_caret(off, cx);
     }
 
     /// Make `source[region]` read `new`, telling rtex only the changed bytes so it keeps the span
@@ -473,24 +525,9 @@ impl Doc {
             };
             self.selected = shift(a).zip(shift(h));
         }
-        let p = old
-            .char_indices()
-            .zip(new.chars())
-            .find(|((_, a), b)| a != b)
-            .map_or(old.len().min(new.len()), |((i, _), _)| i);
-        let max_s = (old.len() - p).min(new.len() - p);
-        let mut s = old
-            .bytes()
-            .rev()
-            .zip(new.bytes().rev())
-            .take(max_s)
-            .take_while(|(a, b)| a == b)
-            .count();
-        while !old.is_char_boundary(old.len() - s) || !new.is_char_boundary(new.len() - s) {
-            s -= 1;
-        }
-        let (start, end) = (region.start + p, region.end - s);
-        let text = &new[p..new.len() - s];
+        let (gone, put) = changed(old, new);
+        let (start, end) = (region.start + gone.start, region.start + gone.end);
+        let text = &new[put];
         if let Some(r) = self.rtex.as_mut() {
             r.edit(start, end, text);
             self.edits_sent += 1;
@@ -534,6 +571,15 @@ impl Doc {
         }
         self.outline = document::outline(&self.source);
         self.dirty = true;
+        if self.code_shown() {
+            // once this edit is done with: the code editor may be the one making it
+            let (doc, window) = (cx.weak_entity(), self.window);
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = doc.update(cx, |d, cx| d.code_catches_up(window, cx));
+                });
+            });
+        }
         let s = AppSettings::get(cx);
         if s.autosave {
             // restarted by each edit: saves once typing pauses for the delay
@@ -579,8 +625,6 @@ impl Doc {
         }
         if on {
             self.checkpoint();
-            // the pages beside the editor are a preview: no block menu from Visual mode
-            self.menu_target.set(None);
             // the editor sees the file as edited on the pages, with the caret where editing was
             let at = self.source_focus(cx);
             self.leave(window, cx);
@@ -599,6 +643,7 @@ impl Doc {
             self.focus.focus(window, cx);
         }
         self.source_mode = on;
+        self.code_at = None;
         cx.notify();
     }
 
@@ -686,6 +731,27 @@ impl Doc {
         }
         cx.stop_propagation();
     }
+}
+
+/// What differs between two texts: its bytes in `old` and in `new`.
+pub(super) fn changed(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+    let p = old
+        .char_indices()
+        .zip(new.chars())
+        .find(|((_, a), b)| a != b)
+        .map_or(old.len().min(new.len()), |((i, _), _)| i);
+    let max_s = (old.len() - p).min(new.len() - p);
+    let mut s = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(max_s)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - s) || !new.is_char_boundary(new.len() - s) {
+        s -= 1;
+    }
+    (p..old.len() - s, p..new.len() - s)
 }
 
 /// The insert line for `y` among blocks `(index, top, bottom)` on a page (sp): only in the

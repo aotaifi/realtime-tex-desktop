@@ -34,7 +34,7 @@ use crate::ui::settings::{AppSettings, TexView, Zoom};
 pub use formatting::{FormatOp, RibbonState};
 use futures::StreamExt;
 use gpui_kit::component::input::{
-    Copy, Cut, Editor, EditorState, InputEvent, Paste, SelectAll, highlight_characters,
+    Copy, Cut, Editor, EditorState, InputEvent, Paste, Redo, SelectAll, Undo, highlight_characters,
 };
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode};
@@ -510,6 +510,10 @@ pub struct Doc {
     code: Entity<EditorState>,
     /// A .tex file shown as its source instead of its pages.
     pub source_mode: bool,
+    /// Where its cursor last was: it following the pages is told from it moving by itself.
+    code_at: Option<usize>,
+    /// The window it is in, for edits made where none is at hand.
+    window: AnyWindowHandle,
     /// Line numbers and soft wrap as last applied to `code`.
     code_opts: (bool, bool),
     autosave: Option<Task<()>>,
@@ -696,6 +700,8 @@ impl Doc {
             preamble_seen: None,
             code,
             source_mode: tex && AppSettings::get(cx).open_tex_in == TexView::Source,
+            code_at: None,
+            window: window.window_handle(),
             code_opts: (true, true),
             autosave: None,
             active: None,
@@ -1019,7 +1025,18 @@ impl Render for Doc {
             if !self.tex {
                 return code.into_any_element();
             }
-            // Source mode: the source on the left, its pages beside it
+            self.code_follows(window, cx);
+            // ⌘Z in the editor takes back the last edit, wherever it was made
+            let code = code
+                .capture_action(cx.listener(|this, _: &Undo, window, cx| {
+                    this.undo(window, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|this, _: &Redo, window, cx| {
+                    this.redo(window, cx);
+                    cx.stop_propagation();
+                }));
+            // Source mode: the source on the left, its pages beside it, both edited
             return div()
                 .size_full()
                 .flex()
@@ -1039,7 +1056,7 @@ impl Render for Doc {
 }
 
 impl Doc {
-    /// The typeset pages, scrolled; in Source mode only a preview of the code editor's text.
+    /// The typeset pages, scrolled.
     fn render_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let st = AppSettings::get(cx).clone();

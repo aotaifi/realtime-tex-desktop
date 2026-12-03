@@ -156,11 +156,10 @@ This page lists what the app does and how to reach each feature. To build and ru
   fonts from TFM-era documents) fall back to Menlo. Text typed on the pages shows, until it is
   typeset, in the font (and weight and slant) of the character before the caret.
 - **Visual / Source** (right of the tab bar): edit on the typeset pages, or the whole file in a
-  code editor with LaTeX highlighting and line numbers, its pages beside it. Edits in either show
-  in the other. Switching to Source opens it where you were: at the caret in the box being edited,
-  else the caret, the selection, or the first block on screen, scrolled into view. In Source, a
-  caret on the pages follows the editor's cursor, and a click on the pages puts the cursor on the
-  character clicked; the status bar's zoom (Fit Width) sizes the pages to their half.
+  code editor with LaTeX highlighting and line numbers, its pages beside it. Type in either: each
+  edit shows in the other as you make it, and ⌘Z takes back the last one wherever it was made. Switching to Source opens it where you were: at the caret in the box being edited,
+  else the caret, the selection, or the first block on screen, scrolled into view. In Source, the
+  editor's cursor and the caret on the pages follow each other, and each side scrolls to it; the status bar's zoom (Fit Width) sizes the pages to their half.
 - Autocomplete, in the source box and in Source mode: `\` commands (with the caret placed in
   the first argument), environments after `\begin{` (inserting the matching `\end`) and
   `\end{`, labels after `\ref{`/`\eqref{`/`\cref{`, citation keys from the project's `.bib`
@@ -192,7 +191,7 @@ This page lists what the app does and how to reach each feature. To build and ru
 | Shortcut | |
 |---|---|
 | ⌘S | Save |
-| ⌘Z / ⌘⇧Z | Undo / redo: in the source box or Source mode, its own edits; on the pages, a whole edit (a box's changes, a menu action) at a time |
+| ⌘Z / ⌘⇧Z | Undo / redo: in the source box, its own edits; on the pages and in Source mode, a whole edit (a box's changes, a menu action) at a time |
 | ⌘X ⌘C ⌘V ⌘A | Cut, copy, paste, select all in the source box and Source mode (also in the Edit menu) |
 | ⌘⇧R | Recompile (full LaTeX run) |
 | ⌘, | Settings |

@@ -244,7 +244,7 @@ impl Workspace {
                 .selected(on)
                 .debug_selector(move || id.into())
                 .tooltip(crate::ui::keys_in(if to {
-                    "Source: edit the LaTeX file (⌘⇧E)"
+                    "Source: the LaTeX file beside its pages (⌘⇧E)"
                 } else {
                     "Visual: edit on the typeset pages (⌘⇧E)"
                 }))

@@ -110,20 +110,16 @@ impl Doc {
             );
             cx.notify();
         } else {
-            self.take_disk(text, window, cx);
+            self.take_disk(text, cx);
             self.status = format!("{} updated from disk", self.path);
         }
     }
 
     /// The pages made to show `text`: one undo step takes the old text back.
-    fn take_disk(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_disk(&mut self, text: String, cx: &mut Context<Self>) {
         self.checkpoint();
         self.typing = None;
         self.overlay = None;
-        if self.code.read(cx).value().as_ref() != text {
-            self.code
-                .update(cx, |s, cx| s.set_value(text.clone(), window, cx));
-        }
         self.replace(0..self.source.len(), &text, cx);
         self.dirty = false;
         self.conflict = None;
@@ -132,12 +128,7 @@ impl Doc {
 
     /// The unsaved edits kept (the file is theirs to overwrite at the next save), or the file's
     /// text taken in their place (one undo step brings the edits back).
-    pub fn resolve_conflict(
-        &mut self,
-        keep_mine: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn resolve_conflict(&mut self, keep_mine: bool, _: &mut Window, cx: &mut Context<Self>) {
         let Some(disk) = self.conflict.take() else {
             return;
         };
@@ -148,7 +139,7 @@ impl Doc {
             );
             cx.notify();
         } else {
-            self.take_disk(disk, window, cx);
+            self.take_disk(disk, cx);
             self.status = format!("{} loaded from disk", self.path);
         }
     }

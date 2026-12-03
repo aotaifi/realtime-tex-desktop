@@ -40,7 +40,10 @@ fn kind_icon(kind: Kind) -> &'static str {
 
 impl Workspace {
     pub(super) fn inspector_visible(&self, cx: &App) -> bool {
-        !settings::AppSettings::get(cx).inspector_closed && self.visual(cx)
+        !settings::AppSettings::get(cx).inspector_closed
+            && self.visual(cx)
+            // beside the source and its pages there is no room for it
+            && self.doc().is_some_and(|d| !d.read(cx).source_mode)
     }
 
     /// The sidebar for the open document.
