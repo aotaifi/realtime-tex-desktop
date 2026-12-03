@@ -32,6 +32,8 @@ fn write_in_a_paper(cx: &mut TestAppContext) {
     assert!(paragraphs.len() > 5, "{} paragraphs", paragraphs.len());
     let (mut live, mut full, mut times) = (0, 0, vec![]);
     for (n, p) in paragraphs.iter().enumerate() {
+        // a full run after the last one is not this one's
+        calm(cx, &doc);
         let word = format!("typed{n}x");
         let off =
             cx.read(|cx| doc.read(cx).source.find(p.as_str())).unwrap() + p.find(' ').unwrap() + 1;
