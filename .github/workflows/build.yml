@@ -53,7 +53,10 @@ jobs:
         run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
       - name: Package (macOS)
         if: github.event_name != 'pull_request' && runner.os == 'macOS'
-        run: echo "PKG=$(scripts/dmg.sh)" >> "$GITHUB_ENV"
+        run: |
+          RTEX_RELEASE=$(scripts/rtex.sh)
+          export RTEX_RELEASE
+          echo "PKG=$(scripts/dmg.sh)" >> "$GITHUB_ENV"
       - name: Package (Windows)
         if: github.event_name != 'pull_request' && runner.os == 'Windows'
         run: |
