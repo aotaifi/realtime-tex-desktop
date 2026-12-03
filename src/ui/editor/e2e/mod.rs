@@ -6,6 +6,7 @@
 mod disk;
 mod formula;
 mod image;
+mod included;
 mod insert;
 mod page_setup;
 mod paper;

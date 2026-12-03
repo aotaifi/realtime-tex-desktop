@@ -19,6 +19,8 @@ pub struct Preview {
     pub pages_total: u32,
     /// Pages the display list cannot draw exactly (TikZ and the like).
     pub inexact: BTreeSet<u32>,
+    /// The unit that the text this file begins with runs on in, when that is another file's.
+    pub run_on: Option<i64>,
     placements: HashMap<u64, Vec<Fragment>>,
     overlays: HashMap<u64, Overlay>,
 }
@@ -246,6 +248,34 @@ impl Preview {
         rows.into_iter()
             .map(|(page, row)| placed(page, row))
             .collect()
+    }
+
+    /// The page lines of unit `unit`.
+    pub fn lines_of(&self, unit: i64) -> Vec<PlacedRow> {
+        let mut out = vec![];
+        for (&page, dl) in &self.pages {
+            if dl.lines.iter().any(|l| l.unit == Some(unit)) {
+                let (mut rows, ..) = self.page_parts(page);
+                rows.retain(|r| r.dl.lines[r.line].unit == Some(unit));
+                out.extend(rows.into_iter().map(|r| placed(page, r)));
+            }
+        }
+        out
+    }
+
+    /// The line at (`x`, `y`) sp on `page`, as the last layout has it.
+    pub fn line_at(&self, page: u32, x: f64, y: f64) -> Option<PlacedRow> {
+        let near = 2.0 * 65536.0;
+        let off = |r: &PlacedRow| ((r.bbox[1] + r.bbox[3]) / 2.0 - y).abs();
+        self.page_parts(page)
+            .0
+            .into_iter()
+            .map(|r| placed(page, r))
+            .filter(|r| {
+                let [l, t, rt, b] = r.bbox;
+                x >= l - near && x <= rt + near && y >= t - near && y <= b + near
+            })
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
     }
 
     /// Page lines of units the layout does not place (rtex places only units it can typeset

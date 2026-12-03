@@ -7,6 +7,7 @@ mod disk;
 mod e2e;
 mod editing;
 mod element_edit;
+mod elsewhere;
 mod file_view;
 mod find_bar;
 mod formatting;
@@ -458,6 +459,13 @@ pub struct Doc {
     rtex: Option<engine::Rtex>,
     spans: Vec<engine::Span>,
     spans_pending: usize,
+    /// Which file and line each unit of the layout is from.
+    units: Vec<engine::Unit>,
+    /// Text of another file was clicked: the workspace is to open that file there (it takes it).
+    pub elsewhere: Option<elsewhere::Elsewhere>,
+    /// The view to come to the caret in once its text is typeset, in a file opened by a click on
+    /// its text.
+    arriving: Option<elsewhere::View>,
     preview: document::Preview,
     blocks: Vec<document::Block>,
     pub outline: Vec<document::Heading>,
@@ -674,6 +682,9 @@ impl Doc {
             typeset_notice: None,
             rtex: None,
             spans: vec![],
+            units: vec![],
+            elsewhere: None,
+            arriving: None,
             spans_pending: 0,
             preview: Default::default(),
             blocks: vec![],

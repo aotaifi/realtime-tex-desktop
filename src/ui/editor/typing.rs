@@ -261,6 +261,7 @@ impl Doc {
             off -= 1;
         }
         self.selected = None;
+        self.arriving = None;
         self.caret = Some(Caret {
             off,
             anchor: None,

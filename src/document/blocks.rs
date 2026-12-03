@@ -1,6 +1,6 @@
 // The document as editable blocks: rtex spans, with display formulas split out of paragraphs so
 // that only the formula under the cursor turns into source.
-use super::{PlacedRow, Preview};
+use super::{PlacedRow, Preview, glyphmap, origin::mostly};
 use crate::engine::Span;
 use std::ops::Range;
 
@@ -109,6 +109,23 @@ pub fn blocks(spans: &[Span], src: &str, preview: &Preview) -> Vec<Block> {
         })
         .collect();
     let mut rows: Vec<Vec<PlacedRow>> = spans.iter().map(|sp| preview.unit_rows(sp.id)).collect();
+    // text that goes on with the paragraph of the file before it: that paragraph's lines
+    let text = |k: usize| &src[spans[k].range.start..spans[k].range.end];
+    if let Some(unit) = preview.run_on
+        && let Some(k) = (0..spans.len()).find(|&k| glyphmap::has_visible(text(k)))
+        && rows[k].is_empty()
+    {
+        let lines = preview.lines_of(unit);
+        let gt = glyphmap::glyph_text_of(&lines.iter().map(|r| &r.row).collect::<Vec<_>>());
+        let (own, printed) = (
+            glyphmap::plain_text(text(k)),
+            gt.text.iter().collect::<String>(),
+        );
+        // (with no words to tell by, it has half of them in any text)
+        if mostly(&own, &printed) && !mostly(&own, "") {
+            rows[k] = lines;
+        }
+    }
     give_unplaced_rows(&mut rows, preview.unplaced_rows());
     // a span that only \input's prints nothing itself, so unplaced lines are the input files'
     // (rtex places none of theirs when the main file is in a folder of the project)

@@ -88,6 +88,7 @@ impl Doc {
             return;
         }
         self.selected = None;
+        self.arriving = None;
         // with a box open, only a click on another block's text switches to it; the space
         // beside the lines closes the box
         let near = 4.0 * 65536.0;

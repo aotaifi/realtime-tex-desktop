@@ -142,6 +142,11 @@ impl Rtex {
         self.send(json!({"cmd": "request_layout"}));
     }
 
+    /// Ask which file and line each unit of the layout began on.
+    pub fn request_units(&mut self) {
+        self.send(json!({"cmd": "units"}));
+    }
+
     pub fn request_spans(&mut self) {
         let path = self.file.clone();
         self.send(json!({"cmd": "spans", "path": path}));
@@ -231,7 +236,7 @@ fn is_document(path: &Path) -> bool {
 /// The file LaTeX runs to typeset `file`: itself when it is a document, else the main file of
 /// its own folder when that brings it in (or the project has none at its top), else the project's.
 /// shortcut: matches only `\input{name}`/`\include{name}`; walk the \input tree if that misses
-fn main_for(root: &Path, file: &str) -> String {
+pub fn main_for(root: &Path, file: &str) -> String {
     if is_document(&root.join(file)) {
         return file.to_string();
     }
