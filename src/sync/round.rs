@@ -1,15 +1,23 @@
 // One sync of a folder: what changed here committed, what is new on Overleaf fetched, the two
 // merged without touching the files, the folder brought forward, and the result sent.
-use super::git::{Git, HERE, HOST, Input, ONLINE, Out, say};
+use super::git::{self, Git, HERE, HOST, Input, ONLINE, Out, say};
 use super::merge::{Choice, Piece, build, merge};
+use super::receive::linked;
 use super::{Question, Round, State, What, files};
-use std::collections::BTreeMap;
-use std::fs::{File, TryLockError};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{File, Metadata, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How often a sync starts again because a file or Overleaf changed while it ran.
 const TRIES: usize = 5;
+
+/// How long a file must have been left alone before it is sent.
+const MOMENT: Duration = Duration::from_millis(300);
+
+/// How long one that suddenly lost most of its text waits: it may be half written.
+const DOUBT: Duration = Duration::from_secs(10);
 
 /// git’s words when another git is at work.
 const LOCKED: &str = ".lock': File exists";
@@ -31,11 +39,12 @@ pub fn is_project(git: &Git, root: &Path) -> bool {
 /// seen so far, all of them until it comes back without any: those that still look the same are
 /// settled with them, and the others are asked (again).
 ///
-/// Best called before a project’s files are opened, also offline: after a crash of the whole
-/// computer it first finishes the files git was writing.
+/// Best called before a project’s files are opened, also offline: after a crash it first
+/// finishes the files it was writing.
 pub fn sync(git: &Git, root: &Path, answers: &[(Question, Choice)]) -> Round {
     let mut round = Round {
         received: vec![],
+        held: vec![],
         sent: false,
         state: State::Synced,
     };
@@ -43,24 +52,29 @@ pub fn sync(git: &Git, root: &Path, answers: &[(Question, Choice)]) -> Round {
     if let Err(state) = done {
         round.state = state;
     }
+    round.received.sort();
+    round.received.dedup();
     round
 }
 
-struct Folder<'a> {
-    git: &'a Git,
-    root: &'a Path,
+pub(super) struct Folder<'a> {
+    pub git: &'a Git,
+    pub root: &'a Path,
     /// Our own folder in `.git`.
-    ours: PathBuf,
+    pub ours: PathBuf,
     lock: File,
     /// Settings for commits.
     who: Vec<&'static str>,
     /// Overleaf’s branch.
-    branch: String,
+    pub branch: String,
+    /// The files here that LaTeX made and that aren’t sent.
+    pub output: RefCell<HashSet<String>>,
 }
 
-type Version = (String, String);
+/// A file in a commit: its mode and the id of its text.
+pub(super) type Version = (String, String);
 
-/// What git couldn’t merge: for each path the mode and id of the file in base, mine and theirs.
+/// What git couldn’t merge: for each path the file in base, mine and theirs.
 type Conflicts = BTreeMap<String, [Option<Version>; 3]>;
 
 impl<'a> Folder<'a> {
@@ -79,9 +93,10 @@ impl<'a> Folder<'a> {
             ours,
             who: vec![],
             branch: String::new(),
+            output: RefCell::default(),
         };
         f.clean_locks();
-        f.mend()?;
+        f.hide_token()?;
         for (key, setting) in [("user.name", NAME), ("user.email", EMAIL)] {
             if f.run(&["config", "--get", key])?.code != 0 {
                 f.who.extend(["-c", setting]);
@@ -97,20 +112,27 @@ impl<'a> Folder<'a> {
     }
 
     fn sync(&self, answers: &[(Question, Choice)], round: &mut Round) -> Result<(), State> {
-        self.check_unfinished()?;
+        let branch = format!("refs/heads/{}", self.branch);
         let theirs_ref = format!("refs/remotes/origin/{}", self.branch);
-        let mut in_the_way = vec![];
         let mut fetch = true;
         let mut why = State::Synced;
         for n in 0..TRIES {
             if n > 0 {
                 std::thread::sleep(Duration::from_millis(100 << n));
+                self.clean_locks();
             }
+            self.check_branch()?;
             // a file that came and went, or the user’s own git at work: looked at again
-            if let Err(e) = self.commit(&in_the_way) {
-                why = e;
-                continue;
-            }
+            let mine = match self.finish().and_then(|received| {
+                round.received.extend(received);
+                self.commit(round)
+            }) {
+                Ok(id) => id,
+                Err(e) => {
+                    why = e;
+                    continue;
+                }
+            };
             self.git.step("committed");
             if fetch {
                 let spec = format!("+refs/heads/{}:{theirs_ref}", self.branch);
@@ -118,7 +140,6 @@ impl<'a> Folder<'a> {
                 fetch = false;
                 self.git.step("fetched");
             }
-            let mine = self.ask(&["rev-parse", "HEAD"])?;
             let theirs = self.ask(&["rev-parse", &theirs_ref])?;
             let count = format!("{mine}...{theirs}");
             let count = self.ask(&["rev-list", "--left-right", "--count", &count])?;
@@ -128,24 +149,36 @@ impl<'a> Folder<'a> {
                 _ => self.combine(&mine, &theirs, answers)?,
             };
             self.git.step("merged");
+            // the user’s own git may have done something since
+            self.check_branch()?;
+            if self.ask(&["rev-parse", &branch])? != mine {
+                why = State::Later("Something else was committed in this folder".into());
+                continue;
+            }
             if new != mine {
-                let names = ["ls-tree", "-r", "-z", "--name-only", &new];
-                check_capitals(self.git, self.root, &names_of(self.run(&names)?)?)?;
-                let names = ["diff", "--name-only", "--no-renames", "-z", &mine, &new];
-                let changed = names_of(self.run(&names)?)?;
+                let tree = self.tree(&new)?;
+                check_capitals(self.git, self.root, tree.keys())?;
+                let old = self.tree(&mine)?;
                 if let Err(e) = self.forward(&mine, &new) {
-                    in_the_way = self.untracked(&mine, &new)?;
                     why = e;
                     continue;
                 }
-                round.received.extend(changed);
+                let names = old
+                    .keys()
+                    .chain(tree.keys().filter(|p| !old.contains_key(*p)));
+                let changed = names.filter(|p| old.get(*p) != tree.get(*p));
+                round.received.extend(changed.cloned());
                 self.git.step("received");
             }
-            if new != theirs && !self.push(&new)? {
-                // a co-author was faster
-                fetch = true;
-                why = State::Later("Overleaf changed while sending".into());
-                continue;
+            if new != theirs {
+                self.check_branch()?;
+                self.check_sent(&theirs, &new)?;
+                if !self.push(&new)? {
+                    // a co-author was faster
+                    fetch = true;
+                    why = State::Later("Overleaf changed while sending".into());
+                    continue;
+                }
             }
             round.sent = new != theirs;
             return Ok(());
@@ -159,7 +192,7 @@ impl<'a> Folder<'a> {
     }
 
     /// A merge or a branch the user has going in a terminal is theirs to finish.
-    fn check_unfinished(&self) -> Result<(), State> {
+    fn check_branch(&self) -> Result<(), State> {
         let going = [
             "MERGE_HEAD",
             "CHERRY_PICK_HEAD",
@@ -168,7 +201,7 @@ impl<'a> Folder<'a> {
             "rebase-apply",
         ];
         // files with conflict marks in them, also from a `git stash pop`
-        let marked = !self.files(&["--unmerged"])?.is_empty();
+        let marked = !names_of(self.run(&["ls-files", "-z", "--unmerged"])?)?.is_empty();
         if marked
             || going
                 .iter()
@@ -188,33 +221,165 @@ impl<'a> Folder<'a> {
         Ok(())
     }
 
-    /// What changed here committed. `more` are files git was told to leave out, but that are on
-    /// Overleaf.
-    fn commit(&self, more: &[String]) -> Result<(), State> {
+    /// What changed here committed, from texts read once and looked at: git isn’t let read the
+    /// files, which may change under it. The commit.
+    fn commit(&self, round: &mut Round) -> Result<String, State> {
         files::exclude(&self.root.join(".git")).map_err(failed)?;
-        let tracked = self.files(&[])?;
-        check_capitals(self.git, self.root, &tracked)?;
-        let new = self.files(&["--others", "--exclude-standard"])?;
-        let mut new = files::to_send(self.root, &new, &tracked);
+        let branch = format!("refs/heads/{}", self.branch);
+        let head = self.ask(&["rev-parse", &branch])?;
+        let tree = self.tree(&head)?;
+        check_capitals(self.git, self.root, tree.keys())?;
+
+        // what may have changed, and what is new
+        let ls = |args: &[&str]| names_of(self.run(&[args, &["-z"]].concat())?);
+        let changed = ls(&["diff-index", "--name-only", "--no-renames", &head])?;
+        let mut listed = !changed.is_empty();
+        let (mut changed, mut new): (Vec<_>, Vec<_>) =
+            changed.into_iter().partition(|p| tree.contains_key(p));
+        new.extend(ls(&["ls-files", "--others", "--exclude-standard"])?);
+        let ignored = ["--others", "--ignored", "--exclude-standard", "--directory"];
+        let ignored = ls(&[&["ls-files"], &ignored[..]].concat())?;
+        let tracked: Vec<&String> = tree.keys().collect();
+        let sorted = files::sort(self.root, &new, &ignored, &tracked);
+        round.held = sorted.held;
+        self.output.replace(sorted.output);
+        changed.extend(sorted.send);
+
+        let mut gone = vec![];
+        let mut read = vec![];
+        for p in changed {
+            let old = tree.get(&p);
+            let mode = old.map_or("100644", |v| &v.0);
+            // a submodule: not ours
+            if mode == "160000" {
+                continue;
+            }
+            let above = Path::new(&p).ancestors().skip(1);
+            let link = above.filter(|a| !a.as_os_str().is_empty()).find(|a| {
+                std::fs::symlink_metadata(self.root.join(a)).is_ok_and(|m| m.is_symlink())
+            });
+            if let Some(a) = link {
+                return Err(linked(&a.to_string_lossy()));
+            }
+            let file = self.root.join(&p);
+            let meta = std::fs::symlink_metadata(&file)
+                .ok()
+                .filter(|m| !m.is_dir());
+            let Some(meta) = meta else {
+                gone.push(p);
+                continue;
+            };
+            if meta.is_symlink() != (mode == "120000") {
+                return Err(linked(&p));
+            }
+            if meta.is_symlink() {
+                continue;
+            }
+            let bytes = std::fs::read(&file);
+            let bytes = bytes.map_err(|e| State::Failed(format!("“{p}” can’t be read: {e}")))?;
+            read.push((p, meta, bytes));
+        }
         // a disk not there, or files moved away by hand: not something to do to a co-author
-        let gone = self.files(&["--deleted"])?;
-        if new.is_empty() && !tracked.is_empty() && gone.len() >= tracked.len() {
+        if read.is_empty() && !gone.is_empty() && gone.len() == tree.len() {
             return Err(State::Failed(
                 "All files of this project are gone from the folder, so nothing was sent".into(),
             ));
         }
-        self.write(&["add", "--update"])?;
-        new.extend(more.iter().cloned());
-        for some in new.chunks(100) {
-            let mut args = vec!["add", "--force", "--"];
-            args.extend(some.iter().map(String::as_str));
-            self.write(&args)?;
+        self.git.step("read");
+
+        // left alone for a moment?
+        let young = read.iter().map(|(_, m, _)| age(m)).min();
+        let wait = if gone.is_empty() {
+            young
+        } else {
+            Some(Duration::ZERO)
+        };
+        std::thread::sleep(MOMENT.saturating_sub(wait.unwrap_or(MOMENT)));
+        let now = |p: &String| std::fs::symlink_metadata(self.root.join(p)).ok();
+        let moved = read.iter().find(|(p, m, b)| {
+            !now(p).is_some_and(|n| stamp(&n) == stamp(m) && n.len() == b.len() as u64)
+        });
+        let back = gone.iter().find(|p| now(p).is_some_and(|m| !m.is_dir()));
+        if let Some(p) = moved.map(|m| &m.0).or(back) {
+            return Err(State::Later(format!("“{p}” is being written")));
         }
-        if self.run(&["diff", "--cached", "--quiet"])?.code != 0 {
-            let args = ["commit", "--quiet", "--no-verify", "-m", "Edits"];
-            self.write(&[&self.who[..], &args].concat())?;
+
+        let mut settled: Vec<(String, Option<Version>)> = vec![];
+        settled.extend(gone.into_iter().map(|p| (p, None)));
+        for (p, meta, bytes) in &read {
+            let old = tree.get(p);
+            let name = format!("--path={p}");
+            let id = self.store(&["hash-object", "-w", &name, "--stdin"], bytes)?;
+            if old.is_some_and(|o| o.1 == id) {
+                continue;
+            }
+            let before = old.map(|o| self.blob(o)).transpose()?.unwrap_or_default();
+            let cut = bytes.is_empty() || (before.len() > 500 && bytes.len() * 2 < before.len());
+            if cut && !before.is_empty() && age(meta) < DOUBT {
+                return Err(State::Later(format!(
+                    "“{p}” just lost most of its text. It is sent if it stays that way"
+                )));
+            }
+            if marked(bytes) && !marked(&before) {
+                return Err(marks(p));
+            }
+            let mode = old.map_or("100644", |o| &o.0).to_string();
+            settled.push((p.clone(), Some((mode, id))));
         }
-        Ok(())
+        let mut commit = head.clone();
+        if !settled.is_empty() {
+            let tree = self.put(&head, &settled)?;
+            let args = ["commit-tree", "-p", &head, "-m", "Edits", &tree];
+            commit = self.ask(&[&self.who[..], &args].concat())?;
+            listed = true;
+            self.check_branch()?;
+            // only if nothing else was committed meanwhile
+            self.write(&["update-ref", "-m", "sync", &branch, &commit, &head])?;
+        }
+        if listed {
+            self.index(&commit)?;
+        }
+        Ok(commit)
+    }
+
+    /// What is about to be sent, also in commits the user made: no conflict marks, no passwords.
+    fn check_sent(&self, theirs: &str, new: &str) -> Result<(), State> {
+        let marked = |commit: &str| -> Result<HashSet<String>, State> {
+            let what = ["-e", "^<<<<<<< ", "-e", "^>>>>>>> ", commit];
+            let args = ["grep", "-I", "-l", "-z", "--all-match"];
+            let o = self.run(&[args, what].concat())?;
+            let all = names(&o.out).into_iter();
+            let all = all.filter_map(|n| Some(n.split_once(':')?.1.to_string()));
+            // 1: none
+            if o.code > 1 {
+                Err(say(&o.err))
+            } else {
+                Ok(all.collect())
+            }
+        };
+        let now = marked(new)?;
+        if !now.is_empty()
+            && let Some(p) = now.difference(&marked(theirs)?).next()
+        {
+            return Err(marks(p));
+        }
+        let range = format!("{theirs}..{new}");
+        let args = [
+            "log",
+            "--format=",
+            "--name-only",
+            "--diff-filter=A",
+            "-z",
+            &range,
+        ];
+        let added = names_of(self.run(&args)?)?;
+        match added.iter().find(|p| files::private(p.trim())) {
+            Some(p) => Err(State::Failed(format!(
+                "“{}” is in a commit made here, and may hold a password. Take it out of the commit, then sync again",
+                p.trim()
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// A commit with both sides’ changes, made without touching the files; or the questions that
@@ -228,13 +393,11 @@ impl<'a> Folder<'a> {
         let (mut tree, mut conflicts) = self.merge_trees("merge.renames=true", mine, theirs)?;
         // For some renames git offers files of its own making, with conflict marks in them: then
         // a renamed file is one deleted and one new.
-        let blobs = |commit: &str| -> Result<String, State> {
-            self.ask(&["ls-tree", "-r", "--format=%(objectname)", commit])
-        };
         if !conflicts.is_empty() {
-            let (m, t) = (blobs(mine)?, blobs(theirs)?);
-            let real = |v: &Option<Version>, all: &str| {
-                v.as_ref().is_none_or(|(_, id)| all.contains(id.as_str()))
+            let (m, t) = (self.tree(mine)?, self.tree(theirs)?);
+            let real = |v: &Option<Version>, all: &BTreeMap<String, Version>| {
+                let known = |v: &Version| all.values().any(|a| a.1 == v.1);
+                v.as_ref().is_none_or(known)
             };
             if !conflicts
                 .values()
@@ -298,7 +461,7 @@ impl<'a> Folder<'a> {
             if let (Some(p), Some(m), Some(t)) = (&pieces, mine, theirs) {
                 let text = build(p, choices);
                 let text = text.ok_or(State::Failed("The choices don’t fit".into()))?;
-                let id = self.store(text.as_bytes())?;
+                let id = self.store(&["hash-object", "-w", "--stdin"], text.as_bytes())?;
                 settled.push((path.clone(), Some((mode(m, t), id))));
                 continue;
             }
@@ -307,7 +470,10 @@ impl<'a> Folder<'a> {
                 (None | Some(Choice::Theirs), _, t) => t,
                 (Some(Choice::Both), None, t) => t,
                 (Some(Choice::Both), Some(_), Some(t)) => {
-                    settled.push((self.second_name(&tree, path)?, Some(t.clone())));
+                    let have = self.tree(&tree)?;
+                    let name = (1..).map(|n| files::second_name(path, n));
+                    let name = name.into_iter().find(|n| !have.contains_key(n));
+                    settled.push((name.unwrap_or_default(), Some(t.clone())));
                     mine
                 }
                 (Some(_), m, _) => m,
@@ -378,145 +544,29 @@ impl<'a> Folder<'a> {
                 None => format!("0 {}\t{path}\0", "0".repeat(tree.len())),
             };
         }
-        for old in ["index", "index.lock"] {
-            let _ = std::fs::remove_file(self.ours.join(old));
-        }
-        let run = |args: &[&str], input| {
-            let env = [("GIT_INDEX_FILE", Path::new(".git/realtime-tex/index"))];
-            let o = self.git.run_with(self.root, args, input, HERE, &env)?;
-            if o.code == 0 {
-                Ok(text(&o))
-            } else {
-                Err(say(&o.err))
-            }
-        };
-        run(&["read-tree", tree], Input::Nothing)?;
+        self.with_index(&["read-tree", tree], Input::Nothing)?;
         let args = ["update-index", "-z", "--index-info"];
-        run(&args, Input::Bytes(list.as_bytes()))?;
-        run(&["write-tree"], Input::Nothing)
+        self.with_index(&args, Input::Bytes(list.as_bytes()))?;
+        self.with_index(&["write-tree"], Input::Nothing)
     }
 
-    /// `figure.png` as `figure (Overleaf).png`, or with a number when that is there too.
-    fn second_name(&self, tree: &str, path: &str) -> Result<String, State> {
-        let have = names_of(self.run(&["ls-tree", "-r", "-z", "--name-only", tree])?)?;
-        let dot = path
-            .rfind('.')
-            .filter(|d| *d > path.rfind('/').map_or(0, |s| s + 1));
-        let (stem, end) = path.split_at(dot.unwrap_or(path.len()));
-        let name = |n: usize| match n {
-            1 => format!("{stem} (Overleaf){end}"),
-            n => format!("{stem} (Overleaf {n}){end}"),
+    /// The files of a commit.
+    pub(super) fn tree(&self, commit: &str) -> Result<BTreeMap<String, Version>, State> {
+        let all = names_of(self.run(&["ls-tree", "-r", "-z", commit])?)?;
+        let file = |l: &String| {
+            let (info, path) = l.split_once('\t')?;
+            let mut info = info.split(' ');
+            let version = (info.next()?.to_string(), info.nth(1)?.to_string());
+            Some((path.to_string(), version))
         };
-        Ok((1..)
-            .map(name)
-            .find(|p| !have.contains(p))
-            .unwrap_or_default())
-    }
-
-    /// The folder brought from commit `from` to `to`, by git, which refuses when a file it would
-    /// write has changed or is in the way.
-    fn forward(&self, from: &str, to: &str) -> Result<(), State> {
-        let _writing = super::writing();
-        std::fs::write(self.ours.join("forward"), format!("{from} {to}")).map_err(failed)?;
-        let done = self.write(&[
-            "merge",
-            "--quiet",
-            "--ff-only",
-            "--no-autostash",
-            "--no-overwrite-ignore",
-            to,
-        ]);
-        // refused before it wrote anything: the files are the user’s
-        let refused = matches!(&done, Err(State::Failed(e))
-            if e.to_lowercase().contains("aborting") || e.contains(LOCKED));
-        if refused {
-            std::fs::remove_file(self.ours.join("forward")).map_err(failed)?;
-        }
-        self.mend()?;
-        done
-    }
-
-    /// After a `forward` that was cut short: git writes the files one by one, and one it had only
-    /// begun would look like text the user deleted. Those are finished, all others left alone.
-    fn mend(&self) -> Result<(), State> {
-        let note = self.ours.join("forward");
-        let Ok(text) = std::fs::read_to_string(&note) else {
-            return Ok(());
-        };
-        let start = std::fs::metadata(&note).and_then(|m| m.modified());
-        // a file written later is the user’s
-        let then = |file: &Path| {
-            let time = std::fs::metadata(file).and_then(|m| m.modified());
-            matches!((&start, time), (Ok(s), Ok(t)) if t <= *s + HERE)
-        };
-        if let Some((from, to)) = text.split_once(' ')
-            && self.ask(&["rev-parse", "HEAD"])? == from
-        {
-            let args = [
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "--diff-filter=AM",
-                "-z",
-                from,
-                to,
-            ];
-            for path in names_of(self.run(&args)?)? {
-                let file = self.root.join(&path);
-                let get = |commit: &str| {
-                    let name = format!("{commit}:{path}");
-                    self.run(&["cat-file", "--filters", &name])
-                        .map(|o| (o.code == 0).then_some(o.out))
-                };
-                let (old, Some(new)) = (get(from)?, get(to)?) else {
-                    continue;
-                };
-                let begun = match std::fs::read(&file) {
-                    Ok(now) => {
-                        now.len() < new.len()
-                            && new.starts_with(&now)
-                            && old.as_ref() != Some(&now)
-                            && then(&file)
-                    }
-                    // taken away to be written anew
-                    Err(e) => e.kind() == std::io::ErrorKind::NotFound && old.is_some(),
-                };
-                if begun {
-                    let part = self.ours.join("part");
-                    std::fs::write(&part, new).map_err(failed)?;
-                    if let Some(dir) = file.parent() {
-                        std::fs::create_dir_all(dir).map_err(failed)?;
-                    }
-                    std::fs::rename(&part, &file).map_err(failed)?;
-                }
-            }
-        }
-        std::fs::remove_file(&note).map_err(failed)
-    }
-
-    /// Files new in `to` that are here already without git following them.
-    fn untracked(&self, from: &str, to: &str) -> Result<Vec<String>, State> {
-        let args = [
-            "diff",
-            "--name-only",
-            "--no-renames",
-            "--diff-filter=A",
-            "-z",
-            from,
-            to,
-        ];
-        let mut new = names_of(self.run(&args)?)?;
-        new.retain(|p| std::fs::symlink_metadata(self.root.join(p)).is_ok_and(|m| !m.is_dir()));
-        Ok(new)
+        Ok(all.iter().filter_map(file).collect())
     }
 
     /// Commit `id` sent. False when Overleaf has something newer.
     fn push(&self, id: &str) -> Result<bool, State> {
         let spec = format!("{id}:refs/heads/{}", self.branch);
         let args = ["push", "--porcelain", "origin", &spec];
-        let o = self.mark(ONLINE, || {
-            self.git.run(self.root, &args, Input::Nothing, ONLINE)
-        })?;
+        let o = self.git.run(self.root, &args, Input::Nothing, ONLINE)?;
         if o.code == 0 {
             return Ok(true);
         }
@@ -546,104 +596,126 @@ impl<'a> Folder<'a> {
         }
     }
 
-    fn store(&self, bytes: &[u8]) -> Result<String, State> {
-        let args = ["hash-object", "-w", "--stdin"];
-        let o = self.git.run(self.root, &args, Input::Bytes(bytes), HERE)?;
-        if o.code == 0 {
-            Ok(text(&o))
-        } else {
-            Err(say(&o.err))
-        }
+    fn store(&self, args: &[&str], bytes: &[u8]) -> Result<String, State> {
+        answered(self.git.run(self.root, args, Input::Bytes(bytes), HERE)?)
     }
 
-    fn files(&self, which: &[&str]) -> Result<Vec<String>, State> {
-        names_of(self.run(&[&["ls-files", "-z"], which].concat())?)
-    }
-
-    fn run(&self, args: &[&str]) -> Result<Out, State> {
+    pub(super) fn run(&self, args: &[&str]) -> Result<Out, State> {
         self.git.run(self.root, args, Input::Nothing, HERE)
     }
 
     /// What git answers, which must work.
-    fn ask(&self, args: &[&str]) -> Result<String, State> {
-        let o = self.run(args)?;
-        if o.code == 0 {
-            Ok(text(&o))
-        } else {
-            Err(say(&o.err))
-        }
+    pub(super) fn ask(&self, args: &[&str]) -> Result<String, State> {
+        answered(self.run(args)?)
     }
 
-    /// A command that changes the folder or its git: no other sync starts before it ends.
-    fn write(&self, args: &[&str]) -> Result<(), State> {
-        let run = || self.git.run(self.root, args, Input::Lock(&self.lock), HERE);
-        let o = self.mark(HERE, run)?;
-        if o.code == 0 {
-            Ok(())
-        } else {
-            Err(say(&o.err))
-        }
+    /// A command that changes the folder’s git: no other sync starts before it ends.
+    pub(super) fn write(&self, args: &[&str]) -> Result<(), State> {
+        let lock = Input::Lock(&self.lock);
+        answered(self.git.run(self.root, args, lock, HERE)?).map(|_| ())
     }
 
     fn online(&self, args: &[&str]) -> Result<(), State> {
-        let o = self.mark(ONLINE, || {
-            self.git.run(self.root, args, Input::Nothing, ONLINE)
-        })?;
-        if o.code == 0 {
-            Ok(())
-        } else {
-            Err(say(&o.err))
-        }
+        answered(self.git.run(self.root, args, Input::Nothing, ONLINE)?).map(|_| ())
     }
 
-    /// A git that takes locks, noted while it runs: it may be killed and leave them.
-    fn mark(
-        &self,
-        limit: Duration,
-        run: impl FnOnce() -> Result<Out, State>,
-    ) -> Result<Out, State> {
-        let note = self.ours.join("running");
-        std::fs::write(&note, limit.as_secs().to_string()).map_err(failed)?;
-        let o = run();
-        match o {
-            Ok(_) => drop(std::fs::remove_file(note)),
-            Err(_) => self.clean_locks(),
-        }
-        o
-    }
-
-    /// The lock files of a git of ours that was killed, taken away: git would refuse to work for
-    /// ever. Only those from the time it ran, so not one of the user’s own git.
+    /// The lock files a git left that was killed, taken away: the next would refuse to work for
+    /// ever. Never while a git is at work in this folder, and not a new one: other programs take
+    /// the same locks for a moment.
     fn clean_locks(&self) {
-        let note = self.ours.join("running");
-        let Ok(limit) = std::fs::read_to_string(&note) else {
-            return;
-        };
-        let start = std::fs::metadata(&note).and_then(|m| m.modified());
-        if let (Ok(start), Ok(limit)) = (start, limit.parse()) {
-            let mut dirs = vec![self.root.join(".git")];
+        let found = || {
+            let (mut out, mut dirs) = (vec![], vec![self.root.join(".git")]);
             while let Some(dir) = dirs.pop() {
                 for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                     let path = e.path();
-                    if path.is_dir() && !path.ends_with("objects") {
-                        dirs.push(path);
+                    if e.file_type().is_ok_and(|t| t.is_dir()) {
+                        if !path.ends_with("objects") {
+                            dirs.push(path);
+                        }
                     } else if path.extension().is_some_and(|x| x == "lock")
-                        && let Ok(made) = e.metadata().and_then(|m| m.modified())
-                        // some disks keep whole seconds only
-                        && made + Duration::from_secs(2) >= start
-                        && made <= start + Duration::from_secs(limit)
+                        && let Ok(m) = e.metadata()
                     {
-                        let _ = std::fs::remove_file(path);
+                        out.push((path, stamp(&m)));
                     }
                 }
             }
+            out
+        };
+        let before = found();
+        if before.is_empty() || git::at_work(self.root) {
+            return;
         }
-        let _ = std::fs::remove_file(note);
+        std::thread::sleep(Duration::from_secs(1));
+        let now = found();
+        if !git::at_work(self.root) {
+            for (path, _) in before.iter().filter(|l| now.contains(l)) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// A token in the folder’s own link would show in the list of running programs: it is kept
+    /// where tokens are, and the link is left without it.
+    fn hide_token(&self) -> Result<(), State> {
+        for key in ["remote.origin.url", "remote.origin.pushurl"] {
+            let url = text(&self.run(&["config", "--local", "--get", key])?);
+            let Some((scheme, rest)) = url.split_once("://") else {
+                continue;
+            };
+            let (place, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let Some((user, host)) = place.rsplit_once('@') else {
+                continue;
+            };
+            let token = match user.split_once(':') {
+                Some((_, token)) => token,
+                None if user.starts_with("olp_") => user,
+                None => continue,
+            };
+            if !token.is_empty() {
+                self.git
+                    .take_token(scheme, host, token)
+                    .map_err(State::Failed)?;
+            }
+            let url = format!("{scheme}://git@{host}/{path}");
+            self.write(&["config", "--local", "--replace-all", key, &url])?;
+        }
+        Ok(())
     }
 }
 
-fn failed(e: std::io::Error) -> State {
+pub(super) fn failed(e: std::io::Error) -> State {
     State::Failed(e.to_string())
+}
+
+fn answered(o: Out) -> Result<String, State> {
+    if o.code == 0 {
+        Ok(text(&o))
+    } else {
+        Err(say(&o.err))
+    }
+}
+
+/// What changes when a file is written.
+fn stamp(m: &Metadata) -> (Option<std::time::SystemTime>, u64) {
+    (m.modified().ok(), m.len())
+}
+
+/// How long ago a file was written.
+fn age(m: &Metadata) -> Duration {
+    let age = m.modified().ok().and_then(|t| t.elapsed().ok());
+    age.unwrap_or_default()
+}
+
+/// Whether a text has git’s conflict marks in it.
+fn marked(text: &[u8]) -> bool {
+    let has = |mark: &[u8]| text.split(|b| *b == b'\n').any(|l| l.starts_with(mark));
+    has(b"<<<<<<< ") && has(b">>>>>>> ")
+}
+
+fn marks(path: &str) -> State {
+    State::Failed(format!(
+        "“{path}” has git’s conflict marks in it (“<<<<<<<”). Choose the text to keep, then sync again"
+    ))
 }
 
 /// The folder’s lock, which the system gives free when the app ends, however it ends.
@@ -680,7 +752,11 @@ fn names_of(o: Out) -> Result<Vec<String>, State> {
 
 /// On a disk that takes `A.png` and `a.png` for one file, two such files can’t both be here, and
 /// a commit would send one in place of the other.
-pub(super) fn check_capitals(git: &Git, root: &Path, paths: &[String]) -> Result<(), State> {
+pub(super) fn check_capitals<'p>(
+    git: &Git,
+    root: &Path,
+    paths: impl Iterator<Item = &'p String>,
+) -> Result<(), State> {
     let Some((a, b)) = files::same_but_capitals(paths) else {
         return Ok(());
     };

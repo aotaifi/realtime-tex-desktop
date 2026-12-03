@@ -92,7 +92,7 @@ fn fill(git: &Git, url: &str, parent: &Path, part: &Path) -> Result<(), State> {
     }
     let ls = git.run(part, &["ls-files", "-z"], Input::Nothing, HERE)?;
     let paths = super::round::names(&ls.out);
-    super::round::check_capitals(git, part, &paths)?;
+    super::round::check_capitals(git, part, paths.iter())?;
     files::exclude(&part.join(".git")).map_err(|e| State::Failed(e.to_string()))
 }
 
