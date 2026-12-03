@@ -428,6 +428,8 @@ impl<'a> Folder<'a> {
             };
             let questions: Vec<What> = match &pieces {
                 _ if files::made(path) => vec![],
+                // both renamed it: the new files are in the tree
+                _ if mine.is_none() && theirs.is_none() => vec![],
                 Some(p) => p.iter().filter_map(clash).collect(),
                 None => {
                     let get = |v: &Option<Version>| v.as_ref().map(|v| self.blob(v)).transpose();
@@ -551,6 +553,12 @@ impl<'a> Folder<'a> {
         let mut left = BTreeSet::new();
         let all: BTreeSet<&String> = base.keys().chain(m.keys()).chain(t.keys()).collect();
         for p in all {
+            // read with letters missing, it can’t be written back
+            if p.contains('\u{fffd}') {
+                return Err(State::Failed(format!(
+                    "The name of “{p}” isn’t in UTF-8. Rename it in Overleaf"
+                )));
+            }
             let [b, x, y] = [&base, m, t].map(|all| all.get(p));
             let now = if x == y || y == b {
                 x
@@ -558,6 +566,14 @@ impl<'a> Folder<'a> {
                 settled.push((p.clone(), y.cloned()));
                 y
             } else {
+                // a linked repository has no text to show
+                if [x, y].into_iter().flatten().any(|v| v.0 == "160000") {
+                    return Err(linked(p));
+                }
+                // as git does it: the tree has the file, whoever has it
+                if x.is_none() {
+                    settled.push((p.clone(), y.cloned()));
+                }
                 conflicts.insert(p.clone(), [b, x, y].map(|v| v.cloned()));
                 x.or(y)
             };

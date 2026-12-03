@@ -374,6 +374,77 @@ fn renamed_to_a_file_and_a_folder() {
 }
 
 #[test]
+fn renamed_on_both_sides_and_not_edited() {
+    let d = Desk::new();
+    std::fs::rename(d.mine().join("main.tex"), d.mine().join("a.tex")).unwrap();
+    d.raw(&d.dir.join("theirs"), &["mv", "main.tex", "b.tex"]);
+    d.they_send();
+    d.synced(&[]);
+    assert_eq!(d.files_on_overleaf(), ["a.tex", "b.tex"]);
+}
+
+/// `main.tex` renamed and edited on both sides, and more beside it.
+fn rename_both(d: &Desk) {
+    std::fs::remove_file(d.mine().join("main.tex")).unwrap();
+    d.write("a.tex", PAPER.replace("four", "four mine"));
+    d.raw(&d.dir.join("theirs"), &["mv", "main.tex", "b.tex"]);
+    d.they_write("b.tex", PAPER.replace("four", "four theirs"));
+}
+
+#[test]
+fn renamed_beside_a_second_copy() {
+    let d = Desk::new();
+    d.they_write("fig.png", b"\0old");
+    d.they_write("fig (Overleaf).png", b"\0old second");
+    d.they_send();
+    d.synced(&[]);
+    rename_both(&d);
+    d.write("fig.png", b"\0mine");
+    std::fs::remove_file(d.mine().join("fig (Overleaf).png")).unwrap();
+    d.they_write("fig.png", b"\0theirs");
+    d.they_write("fig (Overleaf).png", b"\0second, new");
+    d.they_send();
+    let q = d.asked(&[]);
+    d.synced(&q.into_iter().map(|q| (q, Choice::Both)).collect::<Vec<_>>());
+    let all = d.files_on_overleaf();
+    let texts: Vec<_> = all.iter().map(|f| d.on_overleaf(f)).collect();
+    for t in ["\0mine", "\0theirs", "\0second, new"] {
+        assert!(texts.iter().any(|x| x == t), "{t:?} is lost: {all:?}");
+    }
+}
+
+/// A Mac’s disk has no such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn renamed_beside_names_not_in_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = Desk::new();
+    rename_both(&d);
+    for n in [b"caf\xe9.tex", b"caf\xe8.tex"] {
+        let name = std::ffi::OsStr::from_bytes(n);
+        std::fs::write(d.dir.join("theirs").join(name), "words\n").unwrap();
+    }
+    d.they_send();
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("UTF-8")));
+    assert_eq!(d.files_on_overleaf().len(), 3);
+}
+
+#[test]
+fn renamed_beside_a_repository_against_a_file() {
+    let d = Desk::new();
+    rename_both(&d);
+    d.write("sub.tex", "my words\n");
+    let theirs = d.dir.join("theirs");
+    d.raw(&theirs, &["add", "-A"]);
+    let info = format!("160000,{},sub.tex", "1".repeat(40));
+    d.raw(&theirs, &["update-index", "--add", "--cacheinfo", &info]);
+    d.raw(&theirs, &["commit", "-qm", "theirs"]);
+    d.raw(&theirs, &["push", "-q", "origin", "HEAD:master"]);
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("sub.tex")));
+    assert_eq!(d.read("sub.tex"), "my words\n");
+}
+
+#[test]
 fn whole_files() {
     for choice in [Choice::Mine, Choice::Theirs, Choice::Both] {
         let d = Desk::new();
