@@ -5,7 +5,7 @@ use super::merge::{Choice, Piece, build, merge};
 use super::receive::linked;
 use super::{Question, Round, State, What, files};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{File, Metadata, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -393,7 +393,7 @@ impl<'a> Folder<'a> {
         theirs: &str,
         answers: &[(Question, Choice)],
     ) -> Result<String, State> {
-        let (mut tree, mut conflicts) = self.merge_trees("merge.renames=true", mine, theirs)?;
+        let (mut tree, mut conflicts) = self.merge_trees(mine, theirs)?;
         // For some renames git offers files of its own making, with conflict marks in them: then
         // a renamed file is one deleted and one new.
         if !conflicts.is_empty() {
@@ -406,7 +406,7 @@ impl<'a> Folder<'a> {
                 .values()
                 .all(|[_, x, y]| real(x, &m) && real(y, &t))
             {
-                (tree, conflicts) = self.merge_trees("merge.renames=false", mine, theirs)?;
+                (tree, conflicts) = self.merge_by_name(mine, theirs, &m, &t)?;
             }
         }
         // every clash, with the pieces of its file
@@ -499,12 +499,7 @@ impl<'a> Folder<'a> {
     }
 
     /// git’s merge of two commits: its tree, and what it couldn’t settle.
-    fn merge_trees(
-        &self,
-        renames: &str,
-        mine: &str,
-        theirs: &str,
-    ) -> Result<(String, Conflicts), State> {
+    fn merge_trees(&self, mine: &str, theirs: &str) -> Result<(String, Conflicts), State> {
         let args = [
             "merge-tree",
             "--write-tree",
@@ -513,7 +508,7 @@ impl<'a> Folder<'a> {
             mine,
             theirs,
         ];
-        let o = self.run(&[&["-c", renames][..], &args].concat())?;
+        let o = self.run(&[&["-c", "merge.renames=true"][..], &args].concat())?;
         // 1: there are conflicts
         if !(0..=1).contains(&o.code) {
             return Err(say(&o.err));
@@ -533,6 +528,52 @@ impl<'a> Folder<'a> {
             }
         }
         Ok((tree, conflicts))
+    }
+
+    /// The same without looking for renames. Before 2.50 git has no way to ask for that: its
+    /// `merge.renames=false` does nothing, and Macs come with such a git.
+    fn merge_by_name(
+        &self,
+        mine: &str,
+        theirs: &str,
+        m: &BTreeMap<String, Version>,
+        t: &BTreeMap<String, Version>,
+    ) -> Result<(String, Conflicts), State> {
+        let bases = self.ask(&["merge-base", "--all", mine, theirs])?;
+        let mut bases = bases.lines();
+        let mut base = self.tree(bases.next().unwrap_or_default())?;
+        // where several don’t agree there is none: asked about, rather than taken from one side
+        for other in bases {
+            let other = self.tree(other)?;
+            base.retain(|p, v| other.get(p) == Some(v));
+        }
+        let (mut settled, mut conflicts) = (vec![], Conflicts::new());
+        let mut left = BTreeSet::new();
+        let all: BTreeSet<&String> = base.keys().chain(m.keys()).chain(t.keys()).collect();
+        for p in all {
+            let [b, x, y] = [&base, m, t].map(|all| all.get(p));
+            let now = if x == y || y == b {
+                x
+            } else if x == b {
+                settled.push((p.clone(), y.cloned()));
+                y
+            } else {
+                conflicts.insert(p.clone(), [b, x, y].map(|v| v.cloned()));
+                x.or(y)
+            };
+            if now.is_some() {
+                left.insert(p.as_str());
+            }
+        }
+        // git would put one in place of the other
+        let in_file = |p: &&&str| p.match_indices('/').any(|(i, _)| left.contains(&p[..i]));
+        if let Some(p) = left.iter().find(in_file) {
+            return Err(State::Failed(format!(
+                "“{p}” is in a folder that is a file on the other side. Rename one of them, here or in Overleaf"
+            )));
+        }
+        let tree = self.ask(&["rev-parse", &format!("{mine}^{{tree}}")])?;
+        Ok((self.put(&tree, &settled)?, conflicts))
     }
 
     /// `tree` with files put in or taken out, through an index of its own.

@@ -352,6 +352,27 @@ fn renamed_on_both_sides() {
     assert_eq!(d.read("b.tex"), PAPER.replace("four", "four theirs"));
 }
 
+/// The same, where one side’s new name is a folder on the other.
+#[test]
+fn renamed_to_a_file_and_a_folder() {
+    let d = Desk::new();
+    std::fs::remove_file(d.mine().join("main.tex")).unwrap();
+    d.write("a", PAPER.replace("four", "four mine"));
+    d.write("a.tex", PAPER.replace("four", "four mine"));
+    d.synced(&[]);
+    d.they_look();
+    std::fs::remove_file(d.mine().join("a.tex")).unwrap();
+    d.write("b.tex/c.tex", PAPER.replace("four", "four mine again"));
+    d.raw(&d.dir.join("theirs"), &["mv", "a.tex", "b.tex"]);
+    d.they_write("b.tex", PAPER.replace("four", "four theirs"));
+    d.they_send();
+    assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("b.tex/c.tex")));
+    std::fs::rename(d.mine().join("b.tex"), d.mine().join("b")).unwrap();
+    d.synced(&[]);
+    assert!(d.on_overleaf("b/c.tex").contains("four mine again"));
+    assert!(d.read("b.tex").contains("four theirs"));
+}
+
 #[test]
 fn whole_files() {
     for choice in [Choice::Mine, Choice::Theirs, Choice::Both] {
@@ -838,7 +859,13 @@ fn what_is_sent() {
     d.raw(&d.mine(), &["init", "-q", "other repository"]);
     std::os::unix::fs::symlink("/etc/hosts", d.mine().join("link.tex")).unwrap();
     let bild = d.mine().join("figs/Schrödinger bild.png");
-    std::fs::hard_link(bild, d.mine().join("figs/Schro\u{308}dinger bild.png")).unwrap();
+    let other = d.mine().join("figs/Schro\u{308}dinger bild.png");
+    if cfg!(target_os = "macos") {
+        // one file there, whichever way it is spelled
+        std::fs::rename(bild, other).unwrap();
+    } else {
+        std::fs::hard_link(bild, other).unwrap();
+    }
     let r = d.synced(&[]);
     assert!(!r.sent && r.held.contains(&"link.tex".into()));
     // no name of this machine’s user went along
@@ -1102,11 +1129,18 @@ fn token_in_the_link() {
 fn names_that_differ_in_capitals() {
     let d = Desk::new();
     d.raw(&d.mine(), &["config", "core.ignorecase", "true"]);
+    // put into the commit by name: a Mac’s disk can’t hold both
+    let theirs = d.dir.join("theirs");
     d.they_write("Fig.png", "1");
-    d.they_write("fig.png", "2");
-    d.they_send();
+    d.raw(&theirs, &["add", "Fig.png"]);
+    let id = d.raw(&theirs, &["rev-parse", ":main.tex"]);
+    let info = format!("100644,{},fig.png", id.trim());
+    d.raw(&theirs, &["update-index", "--add", "--cacheinfo", &info]);
+    d.raw(&theirs, &["commit", "-qm", "theirs"]);
+    d.raw(&theirs, &["push", "-q", "origin", "HEAD:master"]);
     assert!(matches!(d.sync(&[]).state, State::Failed(e) if e.contains("capitals")));
-    d.raw(&d.dir.join("theirs"), &["mv", "fig.png", "other.png"]);
+    d.raw(&theirs, &["rm", "-q", "--cached", "fig.png"]);
+    d.they_write("other.png", "2");
     d.they_send();
     d.synced(&[]);
 }
