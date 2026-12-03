@@ -66,6 +66,11 @@ impl Doc {
                     self.typeset_notice = None;
                     self.notices.push(Notice::Typeset);
                 }
+                // (numbered anew by each full run)
+                self.units.clear();
+                if let Some(r) = self.rtex.as_mut() {
+                    r.request_units();
+                }
                 // behind the source, it has not the typed text yet
                 if stale_since.is_none() {
                     self.overlay_seen(u64::MAX);
@@ -96,6 +101,14 @@ impl Doc {
                 // a reply older than the last edit has stale ranges; the last request will answer
                 if self.spans_pending == 0 {
                     self.spans = spans;
+                }
+            }
+            engine::Msg::Units(units) => {
+                self.units = units;
+                // (nothing goes before the main file's text)
+                if !self.source.contains("\\begin{document}") {
+                    self.preview.run_on = self.whole().run_on(&self.units, &self.path);
+                    self.show_own_text(cx);
                 }
             }
             engine::Msg::Status(s) => self.status = s,
@@ -171,6 +184,7 @@ impl Doc {
         self.blocks = document::blocks(&self.spans, &self.source, &self.preview);
         self.maps.borrow_mut().clear();
         self.page_text.borrow_mut().clear();
+        self.arrived(window, cx);
         self.render_live(window, cx);
         cx.notify();
     }

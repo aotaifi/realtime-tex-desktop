@@ -7,6 +7,7 @@ mod disk;
 mod e2e;
 mod editing;
 mod element_edit;
+mod elsewhere;
 mod file_view;
 mod find_bar;
 mod formatting;
@@ -431,6 +432,8 @@ pub struct Doc {
     aside: Option<PathBuf>,
     /// The file as last read or written here, to tell a change someone else made.
     disk: disk::Disk,
+    others: HashMap<String, disk::Other>,
+    others_at: Instant,
     /// The file's text after a change made on disk while there were unsaved edits here: the
     /// user has not chosen yet which version stays.
     pub conflict: Option<String>,
@@ -458,6 +461,15 @@ pub struct Doc {
     rtex: Option<engine::Rtex>,
     spans: Vec<engine::Span>,
     spans_pending: usize,
+    /// Which file and line each unit of the layout is from.
+    units: Vec<engine::Unit>,
+    /// Text of another file was clicked: the workspace is to open that file there (it takes it).
+    pub elsewhere: Option<elsewhere::Elsewhere>,
+    /// The view to come to the caret in once its text is typeset, in a file opened by a click on
+    /// its text.
+    arriving: Option<elsewhere::View>,
+    /// Where the pages were scrolled to when the file opened.
+    began_at: Point<Pixels>,
     preview: document::Preview,
     blocks: Vec<document::Block>,
     pub outline: Vec<document::Heading>,
@@ -659,6 +671,8 @@ impl Doc {
             dirty: false,
             aside: None,
             disk: Default::default(),
+            others: HashMap::new(),
+            others_at: Instant::now(),
             conflict: None,
             _watch: Task::ready(()),
             status: String::new(),
@@ -674,6 +688,10 @@ impl Doc {
             typeset_notice: None,
             rtex: None,
             spans: vec![],
+            units: vec![],
+            elsewhere: None,
+            arriving: None,
+            began_at: Default::default(),
             spans_pending: 0,
             preview: Default::default(),
             blocks: vec![],
@@ -788,6 +806,8 @@ impl Doc {
                 self.spans_pending = 1;
                 (self.edits_sent, self.first_revision) = (0, None);
                 self.rtex = Some(r);
+                self.others.clear();
+                self.poll_others();
                 self.status = "Typesetting…".into();
                 if std::mem::take(&mut self.engine_failed) {
                     self.notices.push(Notice::EngineRunning);

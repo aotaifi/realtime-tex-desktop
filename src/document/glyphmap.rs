@@ -608,7 +608,7 @@ pub fn source_offset(gt: &GlyphText, index: usize, after: bool, src: &str) -> Op
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::engine::{DisplayList, Line};
     use std::sync::Arc;
@@ -616,7 +616,7 @@ mod tests {
     const PT: f64 = 65536.0;
 
     /// A line of `text` at baseline `y` pt: a space is a 3.3pt gap, every glyph 5pt wide.
-    fn row(text: &str, y: f64) -> Row {
+    pub fn row(text: &str, y: f64) -> Row {
         let mut items = vec![];
         let mut x = 0.0;
         for ch in text.chars() {

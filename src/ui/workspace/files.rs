@@ -79,10 +79,26 @@ impl Workspace {
         self._subs
             .push(cx.observe_in(&doc, window, |this, doc, window, cx| {
                 this.show_notices(&doc, window, cx);
+                this.follow_click(&doc, window, cx);
                 cx.notify();
             }));
         self.tabs.push(doc);
         self.activate(self.tabs.len() - 1, cx);
+    }
+
+    /// Text of another file was clicked on `doc`'s pages: that file opened, at that text.
+    fn follow_click(&mut self, doc: &Entity<Doc>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = doc.update(cx, |d, _| d.elsewhere.take()) else {
+            return;
+        };
+        if self.doc() != Some(doc) {
+            return;
+        }
+        let file = to.file().to_string();
+        self.open(file.clone(), window, cx);
+        if let Some(d) = self.doc().filter(|d| d.read(cx).path == file) {
+            d.clone().update(cx, |d, cx| d.arrive(to, window, cx));
+        }
     }
 
     pub(super) fn activate(&mut self, ix: usize, cx: &mut Context<Self>) {

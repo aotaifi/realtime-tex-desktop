@@ -105,6 +105,9 @@ impl Doc {
                     // (which it would take as selecting a word)
                     if ev.click_count < 2 {
                         this.on_page_click(n, ev.position, 1, ev.modifiers.shift, window, cx);
+                        if !ev.modifiers.shift {
+                            this.click_elsewhere(cx);
+                        }
                     }
                     cx.stop_propagation();
                 }),
