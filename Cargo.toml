@@ -19,6 +19,7 @@ tiny-skia = "0.12.0"
 unicode-segmentation = "1"
 sha2 = "0.11"
 alacritty_terminal = "0.26"
+similar = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

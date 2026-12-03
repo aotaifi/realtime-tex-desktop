@@ -1,6 +1,7 @@
 // The window around the documents: the title bar (the project's name, the tabs, the view switches
 // and Export), the status bar.
 use super::*;
+use crate::sync::Choice;
 use crate::ui::Tip;
 
 /// The title bar's left inset, clear of the traffic lights (gpui-component's own padding).
@@ -244,7 +245,7 @@ impl Workspace {
                 .selected(on)
                 .debug_selector(move || id.into())
                 .tooltip(crate::ui::keys_in(if to {
-                    "Source: edit the LaTeX file (⌘⇧E)"
+                    "Source: the LaTeX file beside its pages (⌘⇧E)"
                 } else {
                     "Visual: edit on the typeset pages (⌘⇧E)"
                 }))
@@ -438,6 +439,7 @@ impl Workspace {
                     .pr_1()
                     // the pages' zoom (a PDF's or a picture's too), not the source editor's
                     .children(zoom.map(|z| self.render_zoom(z, cx)))
+                    .children(self.overleaf_button(cx))
                     .child(
                         Button::new("toggle-terminal")
                             .debug_selector(|| "toggle-terminal".into())
@@ -522,10 +524,11 @@ impl Workspace {
     /// A notice over the pages when the open file changed on disk while it has unsaved edits
     /// here: the user keeps their version or takes the file's.
     pub(super) fn render_conflict(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let doc = self.doc()?.clone();
+        // the file shown, else any other that waits for an answer
+        let mut docs = self.doc().into_iter().chain(&self.tabs);
+        let doc = docs.find(|d| d.read(cx).conflict.is_some())?.clone();
         let msg = doc.read(cx).conflict_summary()?;
         let theme = cx.theme().clone();
-        let (mine, disk) = (doc.clone(), doc);
         Some(
             div()
                 .absolute()
@@ -554,28 +557,21 @@ impl Workspace {
                                 .path("icons/triangle-alert.svg")
                                 .text_color(theme.warning),
                         )
-                        .child(
-                            div().text_sm().child(format!(
-                                "{msg} Keep your version, or load the one on disk (undo brings yours back)."
-                            )),
-                        )
-                        .child(
-                            Button::new("conflict-mine")
-                                .label("Keep mine")
-                                .outline()
-                                .small()
-                                .on_click(cx.listener(move |_, _, window, cx| {
-                                    mine.update(cx, |d, cx| d.resolve_conflict(true, window, cx))
-                                })),
-                        )
-                        .child(
-                            Button::new("conflict-disk")
-                                .label("Load from disk")
-                                .primary()
-                                .small()
-                                .on_click(cx.listener(move |_, _, window, cx| {
-                                    disk.update(cx, |d, cx| d.resolve_conflict(false, window, cx))
-                                })),
+                        .child(div().text_sm().child(format!("{msg} Which do you keep?")))
+                        .children(
+                            [
+                                ("conflict-mine", "Keep mine", Choice::Mine),
+                                ("conflict-disk", "Keep theirs", Choice::Theirs),
+                                ("conflict-both", "Keep both", Choice::Both),
+                            ]
+                            .map(|(id, label, choice)| {
+                                let doc = doc.clone();
+                                Button::new(id).label(label).outline().small().on_click(
+                                    move |_, _, cx| {
+                                        doc.update(cx, |d, cx| d.resolve_conflict(choice, cx))
+                                    },
+                                )
+                            }),
                         ),
                 )
                 .into_any_element(),

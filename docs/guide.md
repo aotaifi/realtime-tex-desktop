@@ -156,11 +156,10 @@ This page lists what the app does and how to reach each feature. To build and ru
   fonts from TFM-era documents) fall back to Menlo. Text typed on the pages shows, until it is
   typeset, in the font (and weight and slant) of the character before the caret.
 - **Visual / Source** (right of the tab bar): edit on the typeset pages, or the whole file in a
-  code editor with LaTeX highlighting and line numbers, its pages beside it. Edits in either show
-  in the other. Switching to Source opens it where you were: at the caret in the box being edited,
-  else the caret, the selection, or the first block on screen, scrolled into view. In Source, a
-  caret on the pages follows the editor's cursor, and a click on the pages puts the cursor on the
-  character clicked; the status bar's zoom (Fit Width) sizes the pages to their half.
+  code editor with LaTeX highlighting and line numbers, its pages beside it. Type in either: each
+  edit shows in the other as you make it, and ⌘Z takes back the last one wherever it was made. Switching to Source opens it where you were: at the caret in the box being edited,
+  else the caret, the selection, or the first block on screen, scrolled into view. In Source, the
+  editor's cursor and the caret on the pages follow each other, and each side scrolls to it; the status bar's zoom (Fit Width) sizes the pages to their half.
 - Autocomplete, in the source box and in Source mode: `\` commands (with the caret placed in
   the first argument), environments after `\begin{` (inserting the matching `\end`) and
   `\end{`, labels after `\ref{`/`\eqref{`/`\cref{`, citation keys from the project's `.bib`
@@ -187,12 +186,24 @@ This page lists what the app does and how to reach each feature. To build and ru
 - Files open in tabs from the project panel: `.tex` files typeset, other text files (`.bib`…)
   open as source, PDFs and PNG/JPEG images open in a viewer (zoom and pinch work there too). Closing a tab or the window saves its edits. With Settings → Saving → Compile when quitting on, ⌘Q first saves and runs the full LaTeX compile on every open TeX file (1–5 runs, 2 by default, enough for references and the contents to settle; a failed run ends them) and quits when they are done, or after 45 s a run; ⌘Q again quits at once.
 
+## Work on an Overleaf project
+
+- **Open from Overleaf** (the welcome window, or the File menu) takes a project's link and your
+  access token (Overleaf: Account Settings › Git Integration), and puts the project in a folder you
+  choose. The token goes to the Keychain. Overleaf offers this to paying accounts, and it needs git
+  2.38 or newer on your Mac.
+- While its window is open the project and Overleaf are kept in step: after ⌘S, after a pause in
+  typing, and every three minutes. The status bar says how it stands, and a click there syncs now.
+- What you and a co-author write on different lines is put together. Where you both changed the same
+  lines, nothing is sent until you choose: yours, theirs or both. Undo takes back only your own
+  edits.
+
 ## Keyboard shortcuts
 
 | Shortcut | |
 |---|---|
 | ⌘S | Save |
-| ⌘Z / ⌘⇧Z | Undo / redo: in the source box or Source mode, its own edits; on the pages, a whole edit (a box's changes, a menu action) at a time |
+| ⌘Z / ⌘⇧Z | Undo / redo: in the source box, its own edits; on the pages and in Source mode, a whole edit (a box's changes, a menu action) at a time |
 | ⌘X ⌘C ⌘V ⌘A | Cut, copy, paste, select all in the source box and Source mode (also in the Edit menu) |
 | ⌘⇧R | Recompile (full LaTeX run) |
 | ⌘, | Settings |

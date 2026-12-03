@@ -3,6 +3,7 @@ pub mod about;
 pub mod app_icon;
 pub mod editor;
 pub mod keymap;
+pub mod overleaf;
 pub mod palette;
 pub mod projects;
 pub mod setting;

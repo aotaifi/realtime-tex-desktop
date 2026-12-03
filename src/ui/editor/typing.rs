@@ -256,7 +256,10 @@ impl Doc {
 
     /// Put the caret at `off`, ending any typing step there.
     pub(super) fn set_caret(&mut self, off: usize, cx: &mut Context<Self>) {
-        let off = off.min(self.source.len());
+        let mut off = off.min(self.source.len());
+        while !self.source.is_char_boundary(off) {
+            off -= 1;
+        }
         self.selected = None;
         self.caret = Some(Caret {
             off,
@@ -676,6 +679,29 @@ impl Doc {
             at: Instant::now(),
             end: off,
             text: before + text,
+            delete,
+        });
+    }
+
+    /// The code editor beside the pages made `gone` of the source read `text`: a new undo step
+    /// unless it continues the one typing is in.
+    pub(super) fn code_step(&mut self, gone: Range<usize>, text: &str) {
+        let delete = text.is_empty();
+        let typed = delete != gone.is_empty();
+        let goes_on = self.typing.take().filter(|t| {
+            typed
+                && t.delete == delete
+                && (t.end == gone.start || t.end == gone.end)
+                && t.at.elapsed() < STEP_PAUSE
+                && (delete || !caret::new_step(&t.text, text))
+        });
+        if goes_on.is_none() {
+            self.checkpoint();
+        }
+        self.typing = Some(Typing {
+            at: Instant::now(),
+            end: gone.start + text.len(),
+            text: goes_on.map_or(String::new(), |t| t.text) + text,
             delete,
         });
     }

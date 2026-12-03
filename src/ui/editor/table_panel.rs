@@ -423,6 +423,9 @@ impl Doc {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.code.focus_handle(cx).is_focused(window) {
+            return;
+        }
         let Some((r, c)) = self.focused_cell(window, cx) else {
             return;
         };

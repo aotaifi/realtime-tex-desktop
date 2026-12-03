@@ -184,11 +184,11 @@ impl Render for Picker {
 }
 
 impl Workspace {
-    /// Whether the open document is a .tex file shown in Visual mode.
+    /// Whether the open document is a .tex file, on its typeset pages.
     pub(super) fn visual(&self, cx: &App) -> bool {
         self.doc().is_some_and(|d| {
             let d = d.read(cx);
-            d.tex && !d.source_mode && d.view.is_none()
+            d.tex && d.view.is_none()
         })
     }
 

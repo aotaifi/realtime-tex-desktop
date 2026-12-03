@@ -180,6 +180,11 @@ impl Resources {
         })
     }
 
+    /// Pictures changed on disk: each is read again when next drawn.
+    pub fn forget_images(&mut self) {
+        self.images.clear();
+    }
+
     /// An included graphic, `w` device pixels wide: PDF pages are rasterized at that size.
     pub(super) fn image(&mut self, info: &ImageInfo, w: u32, h: u32) -> Option<&Pixmap> {
         let file = self.root.join(&info.file);

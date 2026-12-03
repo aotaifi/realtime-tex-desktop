@@ -64,10 +64,10 @@ impl Workspace {
         self.with_doc(cx, |d, cx| d.format(op, window, cx));
     }
 
-    /// The ribbon, for a .tex file in Visual mode.
+    /// The ribbon, for a .tex file.
     pub(super) fn render_ribbon(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let doc = self.doc()?.read(cx);
-        if !doc.tex || doc.source_mode || doc.view.is_some() {
+        if !doc.tex || doc.view.is_some() {
             return None;
         }
         let state = doc.ribbon_state();

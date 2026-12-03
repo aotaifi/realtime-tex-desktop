@@ -8,6 +8,7 @@ mod formula;
 mod image;
 mod insert;
 mod page_setup;
+mod paper;
 mod perf;
 mod quit;
 mod sidebar;
