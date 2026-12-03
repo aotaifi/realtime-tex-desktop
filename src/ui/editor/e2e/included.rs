@@ -131,6 +131,9 @@ fn opens_and_types(cx: &mut TestAppContext, source: bool) {
     });
     let (ws, cx) = open_ws(cx, dir.clone(), source);
     let main = shown(cx, &ws);
+    // (LaTeX's first run has no table of contents yet)
+    files::shown(cx, &main, "Contents 1");
+    drawn(cx, &main);
     for (before, word) in [
         ("The main file", "sentence"),
         ("Contents 1", "deep"),
