@@ -6153,6 +6153,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "similar",
  "skrifa 0.49.0",
  "tiny-skia 0.12.0",
  "unicode-segmentation",
