@@ -548,6 +548,38 @@ mod tests {
     }
 
     #[test]
+    fn a_place_is_carried_to_the_same_word() {
+        let old = "Of \\emph{apes} and the long necks, so it wraps.\n";
+        let new = "Now. Of \\emph{apes} and the necks, so it nicely wraps.\n";
+        let at = |word: &str, by: usize| carried(old, new, old.find(word).unwrap() + by);
+        for word in ["apes", "necks", "wraps"] {
+            for by in [0, 2, word.len()] {
+                assert_eq!(
+                    at(word, by),
+                    Some(new.find(word).unwrap() + by),
+                    "{word} {by}"
+                );
+            }
+        }
+        assert_eq!(at("long", 2), None, "the word is gone");
+        assert_eq!(carried("a", "a", 1), Some(1));
+    }
+
+    #[test]
+    fn a_line_is_followed_to_where_it_is_now() {
+        let old = "one\n\ntwo\n\nthree\n";
+        assert_eq!(lines(old, old), [0, 4, 5, 9, 10]);
+        // lines put in above, and one changed
+        let new = "new\n\none\n\ntwo changed\n\nthree\n";
+        let at = |l: &str| new.find(l).unwrap();
+        let now = lines(old, new);
+        assert_eq!(
+            (now[0], now[2], now[4]),
+            (at("one"), at("two"), at("three"))
+        );
+    }
+
+    #[test]
     fn what_latex_made_is_in_no_file() {
         // a table of contents' line (of a file LaTeX wrote), a macro's text
         assert_eq!(find(Some(1), &["1 Our own words 3"], "own"), None);
