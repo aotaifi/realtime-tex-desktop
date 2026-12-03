@@ -16,13 +16,16 @@ pub const TOKEN_HELP: &str = "Overleaf makes it in Account Settings › Git Inte
 
 /// Ask for the project's link, in the window in front.
 pub fn open_from(cx: &mut App) {
-    if cx.active_window().is_none() {
-        projects::show_welcome(cx);
-    }
-    let Some(w) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
-        return;
-    };
-    let _ = w.update(cx, |_, window, cx| ask(window, cx));
+    // the window in front is still handling the menu’s command
+    cx.defer(|cx| {
+        if cx.active_window().is_none() {
+            projects::show_welcome(cx);
+        }
+        let Some(w) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+            return;
+        };
+        let _ = w.update(cx, |_, window, cx| ask(window, cx));
+    });
 }
 
 pub fn ask(window: &mut Window, cx: &mut App) {
@@ -63,11 +66,16 @@ pub fn ask(window: &mut Window, cx: &mut App) {
         if first.replace(false) {
             link.focus_handle(cx).focus(window, cx);
         }
-        let ok = ok.clone();
+        let (ok, enter) = (ok.clone(), ok.clone());
         let name = |s: &'static str| div().text_xs().child(s);
         dialog
             .title("Open from Overleaf")
             .w(px(460.0))
+            // Enter: the dialog closes itself when there is a folder to choose
+            .on_ok(move |_, window, cx| {
+                enter(window, cx);
+                false
+            })
             .child(
                 div()
                     .flex()
@@ -165,4 +173,66 @@ fn why_not(state: State) -> String {
         State::Synced | State::Clash(_) => "something unexpected happened".into(),
     };
     format!("Couldn’t open the project: {why}")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ui::projects::OpenFromOverleaf;
+    use gpui_kit::component::WindowExt;
+    use gpui_kit::{
+        AppContext, Context, IntoElement, Render, Styled, TestAppContext, VisualTestContext,
+        Window, WindowOptions, div,
+    };
+
+    use std::time::{Duration, Instant};
+
+    struct Empty;
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    /// The menu’s command reaches the app while the window in front handles it. Enter does what
+    /// the button does.
+    #[gpui_kit::test]
+    fn the_menu_asks_for_the_link(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            cx.on_action(|_: &OpenFromOverleaf, cx| super::open_from(cx));
+        });
+        let (window, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
+            })
+            .unwrap();
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let asks = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.has_active_dialog(cx))
+        };
+        let until = |cx: &mut VisualTestContext, done: fn(&VisualTestContext) -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !done(cx) {
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+        };
+        assert!(!asks(cx));
+        cx.cx.update(|cx| cx.dispatch_action(&OpenFromOverleaf));
+        assert!(asks(cx));
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("enter");
+        until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
+        assert!(asks(cx), "gone with what was typed");
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("https://www.overleaf.com/project/0123456789abcdef01234567");
+        cx.simulate_keystrokes("enter");
+        until(cx, |cx| cx.did_prompt_for_new_path());
+        assert!(!asks(cx));
+    }
 }
