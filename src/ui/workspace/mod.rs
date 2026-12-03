@@ -284,8 +284,7 @@ impl Workspace {
 
     /// Whether a document is still making the compile runs of a quit, or edits are being sent.
     pub fn quit_compiling(&self, cx: &App) -> bool {
-        self.overleaf.as_ref().is_some_and(|o| o.busy)
-            || self.tabs.iter().any(|d| d.read(cx).quit_compiling())
+        self.overleaf_busy() || self.tabs.iter().any(|d| d.read(cx).quit_compiling())
     }
 
     /// The open documents' build folders.

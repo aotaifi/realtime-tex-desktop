@@ -520,7 +520,7 @@ pub struct Doc {
     /// Where its cursor last was: it following the pages is told from it moving by itself.
     code_at: Option<usize>,
     /// The window it is in, for edits made where none is at hand.
-    window: AnyWindowHandle,
+    pub window: AnyWindowHandle,
     /// Line numbers and soft wrap as last applied to `code`.
     code_opts: (bool, bool),
     autosave: Option<Task<()>>,
@@ -837,6 +837,12 @@ impl Doc {
                 "{} changed on disk: choose which version to keep first",
                 self.path
             );
+            cx.notify();
+            return;
+        }
+        // not put back for everyone because it was still open here
+        if self.shared && self.gone() {
+            self.status = format!("{} isn’t in the project any more", self.path);
             cx.notify();
             return;
         }

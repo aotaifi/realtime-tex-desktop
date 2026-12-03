@@ -514,7 +514,7 @@ fn closing(root: &Path, ws: &WeakEntity<Workspace>, cx: &mut App) {
         .update(cx, |ws, cx| {
             ws.tour_end(cx);
             ws.save_closing(cx);
-            ws.finish_overleaf(cx);
+            ws.leave_overleaf(cx);
             ws.shown_file(cx)
         })
         .ok()

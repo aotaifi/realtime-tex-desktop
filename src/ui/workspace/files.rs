@@ -107,6 +107,7 @@ impl Workspace {
             return;
         }
         let doc = self.tabs.remove(ix);
+        self.overleaf_closed(doc.read(cx).edited_at);
         doc.update(cx, |d, cx| {
             d.save_closing(cx);
             d.release_images(window);

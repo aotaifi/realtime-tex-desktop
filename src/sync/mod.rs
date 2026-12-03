@@ -16,7 +16,7 @@ mod tests;
 
 pub use clone::{clone, link};
 pub use git::Git;
-pub use merge::{Choice, Clash, Piece, build, merge};
+pub use merge::{Choice, Clash, Piece, build, kept, merge};
 pub use round::{is_project, sync};
 
 /// Held while files of a project are written, here and by the window saving: a save looks whether

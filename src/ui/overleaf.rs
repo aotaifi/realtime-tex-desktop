@@ -38,21 +38,24 @@ pub fn ask(window: &mut Window, cx: &mut App) {
         Rc::new(move |window, cx| {
             let pasted = link.read(cx).value().to_string();
             let token = token.read(cx).value().trim().to_string();
+            let link = pasted.clone();
             // checked before anything is asked of Overleaf: the dialog stays, to correct it
-            let ready = sync::link(&pasted).and_then(|_| {
-                let git = Git::find()?;
-                if !token.is_empty() {
-                    git.store_token(&token)?;
-                }
-                Ok(git)
-            });
-            match ready {
-                Ok(git) => {
+            aside(
+                move || {
+                    sync::link(&link)?;
+                    let git = Git::find()?;
+                    if !token.is_empty() {
+                        git.store_token(&token)?;
+                    }
+                    Ok(git)
+                },
+                move |git, window, cx| {
                     window.close_dialog(cx);
                     choose_folder(git, pasted, window, cx);
-                }
-                Err(why) => drop(window.prompt(PromptLevel::Warning, &why, None, &["OK"], cx)),
-            }
+                },
+                window,
+                cx,
+            );
         })
     };
     let first = std::cell::Cell::new(true);
@@ -92,6 +95,28 @@ pub fn ask(window: &mut Window, cx: &mut App) {
                     ),
             )
     });
+}
+
+/// `work` done away from the window, which git can keep waiting; then `done`, or why not.
+pub fn aside<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    done: impl FnOnce(T, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        let Ok(got) = rx.await else { return };
+        let _ = window.update(cx, |_, window, cx| match got {
+            Ok(v) => done(v, window, cx),
+            Err(why) => drop(window.prompt(PromptLevel::Warning, &why, None, &["OK"], cx)),
+        });
+    })
+    .detach();
 }
 
 fn choose_folder(git: Git, pasted: String, window: &mut Window, cx: &mut App) {

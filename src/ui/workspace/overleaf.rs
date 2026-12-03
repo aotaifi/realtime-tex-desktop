@@ -30,6 +30,8 @@ pub(super) struct Overleaf {
     fewer: Duration,
     /// The user's choices so far, until a sync has nothing more to ask.
     answers: Vec<(Question, Choice)>,
+    /// The last edit in a tab closed since.
+    closed: Option<Instant>,
     /// New files that are not sent (no paper needs such a file, or it may be private).
     held: Vec<String>,
 }
@@ -134,6 +136,13 @@ impl Workspace {
     }
 
     fn overleaf_tick(&mut self, cx: &mut Context<Self>) {
+        // whatever a sync waits for, what was typed is on the disk after a pause
+        for d in &self.tabs {
+            let d = d.clone();
+            if d.read(cx).dirty && d.read(cx).edited_at.elapsed() >= PAUSE {
+                d.update(cx, |d, cx| d.keep_safe(cx));
+            }
+        }
         let Some(o) = self.overleaf.as_ref().filter(|o| !o.busy) else {
             return;
         };
@@ -148,7 +157,15 @@ impl Workspace {
     }
 
     fn last_edit(&self, cx: &App) -> Option<Instant> {
-        self.tabs.iter().map(|d| d.read(cx).edited_at).max()
+        let closed = self.overleaf.as_ref().and_then(|o| o.closed);
+        let open = self.tabs.iter().map(|d| d.read(cx).edited_at);
+        open.chain(closed).max()
+    }
+
+    pub(super) fn overleaf_closed(&mut self, edited: Instant) {
+        if let Some(o) = self.overleaf.as_mut() {
+            o.closed = o.closed.max(Some(edited));
+        }
     }
 
     /// Sync as soon as no sync is under way.
@@ -210,6 +227,7 @@ impl Workspace {
         o.state = Some(round.state);
         o.held = round.held;
         // an open file takes its own change in; the pages made from any other need a full run
+        self.follow_files(&round.received, cx);
         let open: Vec<String> = self.tabs.iter().map(|d| d.read(cx).path.clone()).collect();
         if round.received.iter().any(|f| !open.contains(f)) {
             self.resources.lock().unwrap().forget_images();
@@ -220,19 +238,86 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The window is closing or the app quitting: what was not sent yet goes now. Whether there is
-    /// something to wait for.
-    pub fn finish_overleaf(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(o) = &self.overleaf else {
-            return false;
-        };
-        let unsent = self
-            .last_edit(cx)
-            .is_some_and(|at| o.began.is_none_or(|b| at > b));
-        if !o.busy && unsent && matches!(o.state, Some(State::Synced) | None) {
-            self.overleaf_sync(cx);
+    /// Files open here that a co-author renamed are followed to their new names; those deleted are
+    /// closed, unsaved edits kept beside where they were.
+    fn follow_files(&mut self, received: &[String], cx: &mut Context<Self>) {
+        for d in self.tabs.clone() {
+            if !d.read(cx).gone() {
+                continue;
+            }
+            let old = d.read(cx).path.clone();
+            let end = |p: &str| p.rsplit('.').next().unwrap_or_default().to_string();
+            let new = received
+                .iter()
+                .filter(|p| end(p) == end(&old))
+                .filter(|p| !self.tabs.iter().any(|t| t.read(cx).path == **p))
+                .map(|p| (d.read(cx).alike(&self.root.join(p)), p))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .filter(|(alike, _)| *alike >= 0.5);
+            if let Some((_, new)) = new {
+                self.status = format!("{old} was renamed to {new}");
+                d.update(cx, |d, cx| d.moved_to(new.clone(), cx));
+                continue;
+            }
+            let kept = d.read(cx).dirty;
+            self.status = match kept {
+                true => {
+                    format!("{old} was deleted on Overleaf; your unsaved edits are in {old}.mine")
+                }
+                false => format!("{old} was deleted on Overleaf"),
+            };
+            let (status, ws, window) = (self.status.clone(), cx.weak_entity(), d.read(cx).window);
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = ws.update(cx, |ws, cx| {
+                        if let Some(ix) = ws.tabs.iter().position(|t| *t == d) {
+                            ws.close(ix, window, cx);
+                            ws.status = status;
+                        }
+                    });
+                });
+            });
         }
-        self.overleaf.as_ref().is_some_and(|o| o.busy)
+    }
+
+    fn overleaf_unsent(&self, cx: &App) -> bool {
+        self.overleaf.as_ref().is_some_and(|o| {
+            let since = |at| o.began.is_none_or(|b| at > b);
+            matches!(o.state, Some(State::Synced | State::Later(_)) | None)
+                && self.last_edit(cx).is_some_and(since)
+        })
+    }
+
+    /// The app is quitting: what was not sent yet goes now. Whether there is something to wait for.
+    pub fn finish_overleaf(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.overleaf_unsent(cx) {
+            self.overleaf_now(cx);
+        }
+        self.overleaf_busy()
+    }
+
+    pub(super) fn overleaf_busy(&self) -> bool {
+        self.overleaf.as_ref().is_some_and(|o| o.busy || o.asked)
+    }
+
+    /// The window is closing (its files are saved): what was not sent yet goes without it.
+    pub fn leave_overleaf(&mut self, cx: &mut Context<Self>) {
+        if !self.overleaf_unsent(cx) {
+            return;
+        }
+        let (Some(o), root) = (&self.overleaf, self.root.clone()) else {
+            return;
+        };
+        let git = o.git.clone();
+        std::thread::spawn(move || {
+            // one that is under way is waited for
+            for _ in 0..20 {
+                if !matches!(sync::sync(&git, &root, &[]).state, State::Later(_)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        });
     }
 
     /// How the project stands with Overleaf, in the status bar.
@@ -278,15 +363,16 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         let ok: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
             let typed = field.read(cx).value().to_string();
-            match git.store_token(&typed) {
-                Ok(()) => {
+            let (git, ws) = (git.clone(), ws.clone());
+            crate::ui::overleaf::aside(
+                move || git.store_token(&typed),
+                move |(), window, cx| {
                     window.close_dialog(cx);
                     let _ = ws.update(cx, |this, cx| this.overleaf_now(cx));
-                }
-                Err(why) => {
-                    drop(window.prompt(PromptLevel::Warning, &why, None, &["OK"], cx));
-                }
-            }
+                },
+                window,
+                cx,
+            );
         });
         let enter = ok.clone();
         self._dialog_subs =
@@ -484,6 +570,7 @@ impl Overleaf {
             fewer: FEWER,
             answers: vec![],
             held: vec![],
+            closed: None,
         }
     }
 }
@@ -649,6 +736,11 @@ mod e2e {
             }
         }
 
+        fn sync_only(&self, cx: &mut TestAppContext) {
+            self.start_sync(cx);
+            self.until(cx, "the sync", |ws| !ws.overleaf_busy());
+        }
+
         fn text(&self, cx: &mut TestAppContext) -> String {
             cx.read(|cx| self.ws.read(cx).tabs[0].read(cx).source.clone())
         }
@@ -782,6 +874,78 @@ mod e2e {
             assert!(text.contains(w), "{w} in {text}");
         }
         assert_eq!(d.on_overleaf(), text);
+    }
+
+    /// The window asked (the co-author's lines came in while they were typed in here): after either
+    /// answer undo leaves their words, and ours can be had back.
+    #[gpui_kit::test]
+    fn undo_after_a_choice_leaves_theirs(cx: &mut TestAppContext) {
+        for choice in [Choice::Theirs, Choice::Both] {
+            let d = Desk::open("choice", cx);
+            d.they_change("Methods, a line.", "Methods, THEIRS.");
+            d.start_sync(cx);
+            d.type_before("Methods", "Mine. ", cx);
+            d.sync(cx);
+            let doc = cx.read(|cx| d.ws.read(cx).tabs[0].clone());
+            assert!(cx.read(|cx| doc.read(cx).conflict.is_some()));
+            doc.update(cx, |d, cx| d.resolve_conflict(choice, cx));
+            assert_eq!(d.text(cx).contains("Mine"), choice == Choice::Both);
+            for _ in 0..3 {
+                d.undo(cx);
+                assert!(d.text(cx).contains("THEIRS"), "{}", d.text(cx));
+            }
+            assert!(d.text(cx).contains("Mine"), "{}", d.text(cx));
+        }
+    }
+
+    /// A question left open keeps nothing in the window only.
+    #[gpui_kit::test]
+    fn typing_is_on_the_disk_whatever_is_asked(cx: &mut TestAppContext) {
+        let d = Desk::open("safe", cx);
+        d.type_before("Methods", "Mine. ", cx);
+        d.they_change("Methods, a line.", "Methods, THEIRS.");
+        d.sync(cx);
+        assert!(matches!(d.state(cx), State::Clash(_)));
+        d.type_before("The end", "Later. ", cx);
+        let doc = cx.read(|cx| d.ws.read(cx).tabs[0].clone());
+        doc.update(cx, |d, _| d.edited_at -= Duration::from_secs(11));
+        d.ws.update(cx, |ws, cx| ws.overleaf_tick(cx));
+        let file = d.dir.join("mine/paper.txt");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Later."));
+    }
+
+    #[gpui_kit::test]
+    fn files_renamed_or_deleted_by_a_co_author(cx: &mut TestAppContext) {
+        let d = Desk::open("renamed", cx);
+        let theirs = d.dir.join("theirs");
+        let send = |args: &[&str]| {
+            git(&theirs, &["pull", "-q", "--no-rebase"]);
+            git(&theirs, args);
+            git(&theirs, &["commit", "-qm", "files"]);
+            git(&theirs, &["push", "-q"]);
+        };
+        send(&["mv", "paper.txt", "intro.txt"]);
+        d.sync(cx);
+        // typed in the open tab: in the file under its new name
+        d.type_before("Methods", "Mine. ", cx);
+        d.sync(cx);
+        let path = cx.read(|cx| d.ws.read(cx).tabs[0].read(cx).path.clone());
+        assert_eq!(path, "intro.txt");
+        let files = |d: &Desk| git(&d.dir.join("server"), &["ls-tree", "--name-only", "main"]);
+        assert_eq!(files(&d), "intro.txt\n");
+        let text = git(&d.dir.join("server"), &["show", "main:intro.txt"]);
+        assert!(text.contains("Mine. Methods"), "{text}");
+        // deleted while there is unsaved text: the tab closes, and the text is kept beside
+        std::fs::write(theirs.join("other.txt"), "Something else.\n").unwrap();
+        git(&theirs, &["add", "other.txt"]);
+        send(&["rm", "-q", "intro.txt"]);
+        d.start_sync(cx);
+        d.type_before("The end", "Later. ", cx);
+        d.until(cx, "the tab closed", |ws| ws.tabs.is_empty());
+        d.sync_only(cx);
+        assert_eq!(files(&d), "other.txt\n", "not put back");
+        let kept = std::fs::read_to_string(d.dir.join("mine/intro.txt.mine")).unwrap();
+        assert!(kept.contains("Later. The end"), "{kept}");
     }
 
     /// Both write in the same places at random, syncs starting and ending anywhere between: every

@@ -142,7 +142,7 @@ fn lines(text: &str) -> Vec<&str> {
 }
 
 /// For each line of `a`, the line of `b` it became, if it was kept.
-fn kept<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<Option<usize>> {
+pub fn kept<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<Option<usize>> {
     // a number for each different line: compared faster than its text
     let mut numbers = HashMap::new();
     let mut number = |l: &&'a str| {

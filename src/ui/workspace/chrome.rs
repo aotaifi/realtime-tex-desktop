@@ -524,7 +524,9 @@ impl Workspace {
     /// A notice over the pages when the open file changed on disk while it has unsaved edits
     /// here: the user keeps their version or takes the file's.
     pub(super) fn render_conflict(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let doc = self.doc()?.clone();
+        // the file shown, else any other that waits for an answer
+        let mut docs = self.doc().into_iter().chain(&self.tabs);
+        let doc = docs.find(|d| d.read(cx).conflict.is_some())?.clone();
         let msg = doc.read(cx).conflict_summary()?;
         let theme = cx.theme().clone();
         Some(

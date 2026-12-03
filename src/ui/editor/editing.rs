@@ -547,6 +547,15 @@ impl Doc {
         new: &str,
         cx: &mut Context<Self>,
     ) -> bool {
+        let edited = self.put(region, new);
+        if edited {
+            self.after_edit(cx);
+        }
+        edited
+    }
+
+    /// The edit itself; `after_edit` is due after one or several.
+    pub(super) fn put(&mut self, region: Range<usize>, new: &str) -> bool {
         // a range from an out-of-date layout: never cut the source at a wrong place
         let Some(old) = self.source.get(region.clone()) else {
             return false;
@@ -573,8 +582,6 @@ impl Doc {
         if let Some(r) = self.rtex.as_mut() {
             r.edit(start, end, text);
             self.edits_sent += 1;
-            r.request_spans();
-            self.spans_pending += 1;
         }
         // the spans and the caret follow the edit until rtex's spans come back: the blocks stay
         // on their text, and new text at a block's start or end joins that block
@@ -604,6 +611,14 @@ impl Doc {
         self.edited_at = Instant::now();
         self.last_edit = start..start + text.len();
         self.source.replace_range(start..end, text);
+        true
+    }
+
+    pub(super) fn after_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.rtex.as_mut() {
+            r.request_spans();
+            self.spans_pending += 1;
+        }
         self.blocks = document::blocks(&self.spans, &self.source, &self.preview);
         self.maps.borrow_mut().clear();
         self.page_text.borrow_mut().clear();
@@ -632,7 +647,6 @@ impl Doc {
             }));
         }
         cx.notify();
-        true
     }
 
     /// The source offset the user is working at on the pages, for the code editor to open at: the
@@ -807,7 +821,7 @@ pub(super) fn changed(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
 }
 
 /// Where offset `o` is after the edits `places` (from the last to the first).
-fn moved(places: &[(Range<usize>, String)], o: usize) -> usize {
+pub(super) fn moved(places: &[(Range<usize>, String)], o: usize) -> usize {
     places.iter().fold(o, |o, (gone, new)| {
         if o >= gone.end {
             o + new.len() - gone.len()

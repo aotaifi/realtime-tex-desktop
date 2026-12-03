@@ -124,3 +124,35 @@ fn the_file_changes_under_us(cx: &mut TestAppContext) {
         src(cx)
     );
 }
+
+/// A co-author's change to another line of the paragraph whose source is open: the box has it, and
+/// typing goes on where it was. `cargo test --release a_box_open_takes_a_change -- --ignored`.
+#[gpui_kit::test]
+#[ignore]
+fn a_box_open_takes_a_change(cx: &mut TestAppContext) {
+    let tex = "\\documentclass{article}\n\\begin{document}\nFirst.\n\nLine one,\nline two,\nline three.\n\nLast.\n\\end{document}\n";
+    let dir = scratch("box-change", tex);
+    let file = dir.join("main.tex");
+    let (doc, cx) = open(cx, dir, "main.tex", 1);
+    doc.update_in(cx, |d, window, cx| {
+        let ix = (0..d.blocks.len())
+            .find(|&i| d.source[d.blocks[i].range.clone()].starts_with("Line one"))
+            .unwrap();
+        d.activate(ix, 5, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("A");
+    for (from, to) in [("First.", "First, theirs."), ("three", "3")] {
+        let now = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, now.replace(from, to)).unwrap();
+        doc.update_in(cx, |d, window, cx| d.check_disk(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("B");
+    }
+    let text = cx.read(|cx| doc.read(cx).source.clone());
+    let want = tex
+        .replace("Line one", "Line ABBone")
+        .replace("First.", "First, theirs.")
+        .replace("three", "3");
+    assert_eq!(text, want);
+}

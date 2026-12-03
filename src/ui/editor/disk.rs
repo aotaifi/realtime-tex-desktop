@@ -189,37 +189,75 @@ impl Doc {
     }
 
     /// The source made to read `text`, place by place: the caret, and a box open on the pages, stay
-    /// on their text. A box over text that changes closes.
+    /// on their text, also where it changes. A box it changes the ends of closes.
     fn change_to(&mut self, text: &str, cx: &mut Context<Self>) {
         self.typing = None;
         self.overlay = None;
+        let mut in_box = vec![];
         for (gone, new) in super::history::places(&self.source, text) {
-            let mut over = false;
-            if let Some(a) = self.active.as_mut() {
-                if gone.end < a.range.start {
-                    let by = |o: usize| o + new.len() - gone.len();
-                    a.range = by(a.range.start)..by(a.range.end);
+            let Some(a) = self.active.as_mut() else {
+                self.put(gone, &new);
+                continue;
+            };
+            let r = a.range.clone();
+            let by = |o: usize| o + new.len() - gone.len();
+            if gone.end <= r.start {
+                a.range = by(r.start)..by(r.end);
+            } else if gone.start < r.end {
+                let text = self.input.read(cx).value();
+                let whole = in_box.is_empty() && self.source.get(r.clone()) == Some(text.as_ref());
+                let inside = r.start <= gone.start && gone.end <= r.end;
+                if inside && a.panel != Some(Panel::Table) && (whole || !in_box.is_empty()) {
+                    in_box.push((gone.start - r.start..gone.end - r.start, new.clone()));
+                    a.range.end = by(r.end);
                 } else {
-                    over = gone.start <= a.range.end;
+                    in_box.clear();
+                    self.drop_box(cx);
                 }
             }
-            if over {
-                self.drop_box(cx);
-            }
-            self.replace(gone, &new, cx);
+            self.put(gone, &new);
         }
+        self.after_edit(cx);
+        if in_box.is_empty() {
+            return;
+        }
+        let (doc, window) = (cx.weak_entity(), self.window);
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = doc.update(cx, |d, cx| {
+                    d.input.update(cx, |s, cx| {
+                        let sel = s.selected_range();
+                        for (gone, new) in &in_box {
+                            s.set_selected_range(gone.clone(), cx);
+                            s.replace(new.clone(), window, cx);
+                        }
+                        let at = |o| super::editing::moved(&in_box, o);
+                        s.set_selected_range(at(sel.start)..at(sel.end), cx);
+                    })
+                });
+            });
+        });
     }
 
-    /// The box or panel open on the pages closed as it is: its text is being changed elsewhere.
+    /// The box or panel open on the pages closed as it is: its text is being changed elsewhere. The
+    /// caret takes its place, so what is typed next is not lost.
     pub(super) fn drop_box(&mut self, cx: &mut Context<Self>) {
-        self.active = None;
+        if let Some(a) = self.active.take() {
+            let off = match a.panel {
+                None => a.range.start + self.input.read(cx).cursor(),
+                // after the formula, the table
+                Some(_) => crate::document::math::formula_at(&self.source, a.range.start)
+                    .map_or(a.range.end, |whole| whole.end),
+            };
+            self.set_caret(off.min(a.range.end.max(off)), cx);
+        }
         self.table = None;
         self.pointing = None;
         let (doc, window) = (cx.weak_entity(), self.window);
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
                 let _ = doc.update(cx, |d, cx| {
-                    if d.input.focus_handle(cx).is_focused(window) {
+                    if !d.code.focus_handle(cx).is_focused(window) {
                         d.focus.focus(window, cx);
                     }
                     d.leave(window, cx)
@@ -228,29 +266,80 @@ impl Doc {
         });
     }
 
-    /// Where both changed the same lines, the unsaved edits kept (the next save writes them) or the
-    /// file's text taken in their place (one undo step brings them back). What either changed
-    /// elsewhere stays.
+    /// Where both changed the same lines: the unsaved edits kept, the file's text, or both. What
+    /// either changed elsewhere stays. Undo never takes out what the file had: after “theirs” it
+    /// brings the edits back beside it.
     pub fn resolve_conflict(&mut self, choice: Choice, cx: &mut Context<Self>) {
         let Some(disk) = self.conflict.take() else {
             return;
         };
         let base = self.disk.base.take().unwrap_or_default();
+        self.sync_box(true, cx);
         let pieces = merge(&base, &self.source, &disk);
-        // what is new elsewhere comes in either way, and undo leaves it
-        let mine = settle(&pieces, Choice::Mine);
-        self.arrivals.add(&self.source, &mine);
-        self.change_to(&mine, cx);
-        if choice != Choice::Mine {
+        let first = match choice {
+            Choice::Mine => Choice::Mine,
+            Choice::Theirs | Choice::Both => Choice::Both,
+        };
+        let text = settle(&pieces, first);
+        self.arrivals.add(&self.source, &text);
+        self.change_to(&text, cx);
+        if choice == Choice::Theirs {
             self.checkpoint();
             self.change_to(&settle(&pieces, choice), cx);
         }
         self.dirty = self.source != self.disk.text;
+        let _ = std::fs::remove_file(self.aside());
         self.status = match choice {
             Choice::Mine => format!("Keeping your version of those lines of {}", self.path),
-            Choice::Theirs => format!("{}: those lines loaded from disk", self.path),
+            Choice::Theirs => format!("Keeping the other version of those lines of {}", self.path),
             Choice::Both => format!("Keeping both versions of those lines of {}", self.path),
         };
+        cx.notify();
+    }
+
+    /// Where edits are put that cannot be saved.
+    fn aside(&self) -> PathBuf {
+        self.root.join(format!("{}.mine", self.path))
+    }
+
+    /// Saved, or with a conflict not decided yet, put in `<file>.mine`.
+    pub fn keep_safe(&mut self, cx: &mut Context<Self>) {
+        if self.dirty && self.conflict.is_none() {
+            self.save(cx);
+        }
+        if self.dirty && self.conflict.is_some() {
+            let _ = write(&self.aside(), &self.source);
+        }
+    }
+
+    /// The file is not there any more (a co-author deleted or renamed it).
+    pub fn gone(&self) -> bool {
+        !self.disk.text.is_empty() && !self.root.join(&self.path).exists()
+    }
+
+    /// How much of its text the file at `path` has (0 to 1).
+    pub fn alike(&self, path: &Path) -> f64 {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return 0.0;
+        };
+        let there: HashSet<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let mine = || self.disk.text.lines().filter(|l| !l.trim().is_empty());
+        mine().filter(|l| there.contains(l)).count() as f64 / mine().count().max(1) as f64
+    }
+
+    /// Its file has another name now.
+    pub fn moved_to(&mut self, path: String, cx: &mut Context<Self>) {
+        self.path = path;
+        self.disk.stamp = None;
+        let (doc, window) = (cx.weak_entity(), self.window);
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = doc.update(cx, |d, cx| {
+                    d.check_disk(window, cx);
+                    d.restart_engine(window, cx);
+                });
+            });
+        });
         cx.notify();
     }
 
@@ -293,12 +382,11 @@ impl Doc {
         }
         if self.conflict.is_none() {
             self.save(cx);
-            if self.conflict.is_none() {
+            if !self.dirty {
                 return;
             }
         }
-        let side = self.root.join(format!("{}.mine", self.path));
-        if let Err(e) = std::fs::write(&side, &self.source) {
+        if let Err(e) = std::fs::write(self.aside(), &self.source) {
             self.status = format!("Couldn’t keep your edits of {}: {e}", self.path);
         }
     }
