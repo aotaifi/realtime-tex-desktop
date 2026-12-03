@@ -1185,3 +1185,23 @@ fn no_word_is_lost() {
         }
     }
 }
+
+/// A real project (one to throw away), with the token git's helper keeps:
+/// `RTD_OVERLEAF=https://www.overleaf.com/project/… RTD_FOLDER=/new/folder cargo test --release
+/// a_real_project -- --ignored --nocapture` (RTD_HELPER: another credential helper). Clones it the first time, then syncs.
+#[test]
+#[ignore]
+fn a_real_project() {
+    let link = std::env::var("RTD_OVERLEAF").unwrap();
+    let folder = PathBuf::from(std::env::var("RTD_FOLDER").unwrap());
+    let mut git = Git::find().unwrap();
+    if let Ok(helper) = std::env::var("RTD_HELPER") {
+        git.helper = helper;
+    }
+    if !folder.exists() {
+        clone(&git, &link, &folder).unwrap();
+    }
+    let t = std::time::Instant::now();
+    let round = sync(&git, &folder, &[]);
+    println!("{round:?} in {:?}", t.elapsed());
+}
