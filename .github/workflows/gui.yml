@@ -1,0 +1,29 @@
+name: GUI
+on:
+  push:
+    branches: [gui]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  gui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          OS: ${{ matrix.os }}
+        run: |
+          gh run download "$(cat gui/run)" -n Realtime-Tex-Desktop-0.1.0-aarch64-apple-darwin -D dmg
+          (brew install cliclick; brew install --cask basictex) > brew.log 2>&1 || tail -5 brew.log
+          bash gui/try.sh > try.log 2>&1 || true
+          mkdir -p out; cp try.log app.err out/ 2>/dev/null || true
+          python3 -c 'print("::notice title=try::" + open("try.log").read()[-3800:].replace("%","%25").replace("\n","%0A"))'
+          git config user.name ci; git config user.email ci@invalid
+          git checkout -q --orphan shots; git rm -rfq --cached .; git add -f out
+          git commit -qm "$OS"; git push origin "HEAD:refs/heads/shots-$OS-$GITHUB_RUN_NUMBER"
