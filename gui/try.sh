@@ -29,7 +29,7 @@ sleep 8; shot ready
 se 'get {name, position, size} of every window'
 state() { echo "$1: input $(grep -c '^input: replace' app.err), edits $(grep '^-> .*"cmd":"edit"' app.err | grep -o '"path":"[^"]*"' | sort | uniq -c | tr -s ' \n' ' ')"; }
 try() { # name x y letters
-  cliclick "c:$2,$3"; sleep 6; shot "$1-clicked"
+  cliclick "c:$2,$3"; sleep 12; shot "$1-clicked"
   osascript -e "tell application \"System Events\" to keystroke \"$4\""; sleep 3
   state "$1"; shot "$1-typed"
 }
