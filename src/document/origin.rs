@@ -2,9 +2,13 @@
 // line each unit (a paragraph, a heading, an environment) began. A paragraph can run on from one
 // file into the next (no blank line between them), so its words are looked up in the document as
 // LaTeX read it: the main file with the others in place of their \input's.
+use super::blocks;
+use super::caret::{self, CharMap};
 use super::glyphmap::{self, GlyphText};
+use super::preview::PlacedRow;
 use crate::engine::{self, Unit};
-use std::collections::HashSet;
+use crate::sync::kept;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// A place in one of the document's files.
@@ -12,6 +16,9 @@ use std::ops::Range;
 pub struct Place {
     pub file: String,
     pub at: usize,
+    /// The caret goes there; else (a formula, a macro's text at a file's end) it is only the
+    /// paragraph that is known.
+    pub caret: bool,
     /// The file's text as typeset: `at` is an offset in it.
     pub text: String,
 }
@@ -23,6 +30,8 @@ pub struct Whole {
     /// Where each stretch of `text` is from: its start there, the file (in `files`), its bytes.
     parts: Vec<(usize, usize, Range<usize>)>,
     files: Vec<(String, String)>,
+    /// Where each line of a file, as it was typeset, is in its text now.
+    lines: HashMap<String, Vec<usize>>,
 }
 
 /// A file as LaTeX names it (`./a.tex`), relative to the project.
@@ -31,6 +40,19 @@ fn rel(file: &str) -> &str {
 }
 
 impl Whole {
+    /// The document as rtex has it now, when its units are those of the texts `typeset`.
+    pub fn since(typeset: &HashMap<String, String>, mut now: Self) -> Self {
+        for (file, text) in &now.files {
+            let was = typeset.get(file).unwrap_or(text);
+            now.lines.insert(file.clone(), lines(was, text));
+        }
+        now
+    }
+
+    pub fn texts(self) -> HashMap<String, String> {
+        self.files.into_iter().collect()
+    }
+
     /// `main` and what it brings in; `read` gives a file's text.
     pub fn new(main: &str, read: &dyn Fn(&str) -> Option<String>) -> Self {
         let mut w = Self::default();
@@ -87,9 +109,8 @@ impl Whole {
     /// Where the line `u` began on is in the whole.
     fn start(&self, u: &Unit) -> Option<usize> {
         let file = rel(u.file.as_deref()?);
-        let text = &self.files.iter().find(|f| f.0 == file)?.1;
-        let lines = text.split_inclusive('\n').take(u.first_line.max(1) - 1);
-        self.offset(file, lines.map(str::len).sum())
+        let line = u.first_line.max(1) - 1;
+        self.offset(file, *self.lines.get(file)?.get(line)?)
     }
 
     /// The source of unit `i` with `word` in it: from the line it began on to the one the next
@@ -103,11 +124,9 @@ impl Whole {
         let Some(next) = next else {
             return Some(start..self.text.len());
         };
-        if visible(&self.text[start..next]).contains(word) {
-            return Some(start..next);
-        }
-        let line = self.text[next..].find('\n').unwrap_or(0);
-        Some(start..next + line)
+        let line = next + self.text[next..].find('\n').unwrap_or(0);
+        let has = |end: usize| visible(&self.text[start..end]).contains(word);
+        Some(start..if !has(next) && has(line) { line } else { next })
     }
 
     fn place(&self, o: usize) -> Option<Place> {
@@ -119,37 +138,142 @@ impl Whole {
         Some(Place {
             file,
             at: r.start + o - start,
+            caret: false,
             text,
         })
     }
 
-    /// Where char `index` of `gt` (or just after it) is from: `gt` is what `unit` printed on a
-    /// page. None for what LaTeX or a macro made (a table of contents, `\lipsum`).
+    /// Where a click at (`x`, `y`) sp on `page` leads from `own` (the open file): `lines` are those
+    /// of `unit`. The caret goes where a click in that text's own file puts it. None for this
+    /// file's text, and for what LaTeX or a macro made (a table of contents, `\lipsum`).
     pub fn find(
         &self,
         units: &[Unit],
         unit: i64,
-        gt: &GlyphText,
-        (index, after): (usize, bool),
+        lines: &[PlacedRow],
+        (page, x, y): (u32, f64, f64),
+        own: &str,
     ) -> Option<Place> {
-        let printed: String = gt.text.iter().collect();
-        let word = gt.text[..index].rsplit(|c| *c == ' ').next()?.len();
-        let word = gt.text[index - word..].split(|c| *c == ' ').next()?;
-        let word: String = word.iter().collect();
+        let text_of = |lines: &[PlacedRow]| {
+            let here = lines.iter().filter(|r| r.page == page);
+            glyphmap::glyph_text_of(&here.map(|r| &r.row).collect::<Vec<_>>())
+        };
+        let gt = text_of(lines);
+        let (index, _) = glyphmap::char_at(&gt, x, y)?;
         let i = units.iter().position(|u| u.uid == unit)?;
-        let r = self.source(units, i, &word)?;
+        let word = word_at(&gt.text, index);
+        let r = self.source(units, i, &gt.text[word.clone()].iter().collect::<String>())?;
         let src = &self.text[r.clone()];
+        let printed: String = gt.text.iter().collect();
         if !mostly(&printed, &visible(src)) {
             return None;
         }
-        // a formula of symbols alone: where it begins
-        let at = glyphmap::source_offset(gt, index, after, src)
-            .unwrap_or(src.len() - src.trim_start().len());
-        self.place(r.start + at)
+        let map = caret::char_map(&gt, src, r.start);
+        let file = if units[i].file.as_deref().map(rel) == Some(own) {
+            // only what is surely another's: this file can have the same words beside it
+            self.borrowed(&gt.text, &word, r.clone(), own)?
+        } else {
+            self.nearest(&gt.text, &map, index)
+                .or_else(|| self.file_at(r.start))?
+        };
+        if file == own {
+            return None;
+        }
+        let whole = blocks::trim(&self.text, r);
+        let body = units[i].kind == "par";
+        let (piece, lines) = blocks::pieces(&self.text, whole, body, lines.to_vec())
+            .into_iter()
+            .min_by(|a, b| {
+                let off = |rows: &[PlacedRow]| {
+                    let here = rows.iter().filter(|r| r.page == page);
+                    here.map(|r| (r.bbox[1] - y).max(y - r.bbox[3]).max(0.0))
+                        .fold(f64::MAX, f64::min)
+                };
+                off(&a.1).total_cmp(&off(&b.1))
+            })?;
+        let src = &self.text[piece.clone()];
+        let map = caret::char_map(&text_of(&lines), src, piece.start);
+        let stop = map
+            .stop_near(x, y)
+            .filter(|_| !blocks::is_display_math(src));
+        let at = stop.and_then(|i| self.place(map.stops[i].off));
+        match at.filter(|p| p.file == file) {
+            Some(p) => Some(Place { caret: true, ..p }),
+            // the formula, or that file's part of the paragraph
+            None => {
+                let inside = |o: &usize| self.file_at(*o) == Some(file);
+                self.place((piece.start..piece.end).find(inside).unwrap_or(piece.start))
+            }
+        }
+    }
+
+    fn file_at(&self, o: usize) -> Option<&str> {
+        let (_, ix, _) = self
+            .parts
+            .iter()
+            .find(|(start, _, r)| *start <= o && o <= start + r.len())?;
+        Some(&self.files[*ix].0)
+    }
+
+    /// The file of the word nearest char `index` that is in the source as printed.
+    fn nearest(&self, text: &[char], map: &CharMap, index: usize) -> Option<&str> {
+        let file = |k: usize| {
+            let w = word_at(text, k);
+            let srcs: Option<Vec<_>> = map
+                .chars
+                .get(w.clone())?
+                .iter()
+                .map(|c| c.src.clone())
+                .collect();
+            let srcs = srcs.filter(|s| s.len() > 2)?;
+            let whole = srcs.windows(2).all(|s| s[0].end == s[1].start);
+            whole.then(|| self.file_at(srcs[0].start)).flatten()
+        };
+        let near = |k: usize| (0..text.len()).filter(move |i| i.abs_diff(index) == k);
+        (0..text.len()).flat_map(near).find_map(file)
+    }
+
+    /// The file that the word `w` is from, when a paragraph of `own` (the source `r`) brings in
+    /// others: one of them has it with the words beside it, or alone, and `own` has not.
+    fn borrowed(
+        &self,
+        text: &[char],
+        w: &Range<usize>,
+        r: Range<usize>,
+        own: &str,
+    ) -> Option<&str> {
+        let mut theirs: Vec<(&str, String)> = vec![];
+        let mut ours = String::new();
+        for (start, ix, part) in &self.parts {
+            let (a, b) = (r.start.max(*start), r.end.min(start + part.len()));
+            if a >= b {
+                continue;
+            }
+            let (file, seen) = (self.files[*ix].0.as_str(), visible(&self.text[a..b]));
+            match file == own {
+                true => ours = format!("{ours} {seen}"),
+                false => theirs.push((file, seen)),
+            }
+        }
+        let before = (w.start > 0).then(|| word_at(text, w.start - 1).start);
+        let after = text.get(w.end + 1).map(|_| word_at(text, w.end + 1).end);
+        let with = [
+            before.zip(after).map(|(a, b)| a..b),
+            before.map(|a| a..w.end),
+            after.map(|b| w.start..b),
+            Some(w.clone()),
+        ];
+        with.into_iter().flatten().find_map(|s| {
+            let s: String = text[s].iter().collect();
+            let has = |t: &str| t.contains(s.trim());
+            let found = theirs.iter().find(|t| has(&t.1))?;
+            (!has(&ours)).then_some(found.0)
+        })
     }
 
     /// Where char `index` of `gt` is from, for a line of no unit (a footnote's): its word and the
-    /// ones beside it, in the source of just one place among the units `on_page`.
+    /// ones beside it, in the source of just one place among the units `on_page`. (The caret does
+    /// not stand in a footnote's lines.)
     pub fn find_note(
         &self,
         units: &[Unit],
@@ -199,6 +323,28 @@ impl Whole {
     }
 }
 
+/// Where each line of `old` starts in `new`; a changed line, where what it became does.
+fn lines(old: &str, new: &str) -> Vec<usize> {
+    let split = |s| str::split_inclusive(s, '\n').collect::<Vec<_>>();
+    let (a, b) = (split(old), split(new));
+    let mut starts = vec![0];
+    for l in &b {
+        starts.push(starts[starts.len() - 1] + l.len());
+    }
+    let same: Vec<_> = if old == new {
+        (0..a.len()).map(Some).collect()
+    } else {
+        kept(&a, &b)
+    };
+    let mut next = 0;
+    let lines = same.into_iter().map(|j| {
+        let j = j.unwrap_or(next).min(b.len());
+        next = j + 1;
+        starts[j]
+    });
+    lines.collect()
+}
+
 fn visible(src: &str) -> String {
     glyphmap::visible_chars(src)
         .into_iter()
@@ -216,6 +362,67 @@ pub fn mostly(a: &str, b: &str) -> bool {
     }
     let (a, b) = (words(a), words(b));
     a.intersection(&b).count() * 2 >= a.len()
+}
+
+/// The word at char `index` of `text`.
+fn word_at(text: &[char], index: usize) -> Range<usize> {
+    let before = text[..index]
+        .iter()
+        .rev()
+        .take_while(|c| **c != ' ')
+        .count();
+    let after = text[index..].iter().take_while(|c| **c != ' ').count();
+    index - before..index + after
+}
+
+/// The byte of `new` that byte `at` of `old` became: that word, kept with one beside it. None when
+/// it was changed.
+pub fn carried(old: &str, new: &str, at: usize) -> Option<usize> {
+    if old == new {
+        return Some(at);
+    }
+    // words, and every other char by itself
+    fn parts(s: &str) -> Vec<&str> {
+        let mut out = vec![];
+        let mut from = 0;
+        let mut last = ' ';
+        for (i, c) in s.char_indices() {
+            if i > from && !(c.is_alphanumeric() && last.is_alphanumeric()) {
+                out.push(&s[from..i]);
+                from = i;
+            }
+            last = c;
+        }
+        out.push(&s[from..]);
+        out
+    }
+    let (a, b) = (parts(old), parts(new));
+    let kept = kept(&a, &b);
+    // where part `i` is in `new`
+    let now = |i: usize| {
+        let j = kept[i]?;
+        let beside = |d: usize| {
+            let before = i.checked_sub(d).zip(j.checked_sub(d));
+            before.is_some_and(|(i, j)| kept[i] == Some(j))
+                || kept.get(i + d).is_some_and(|k| *k == Some(j + d))
+        };
+        (beside(1) && beside(2)).then(|| b[..j].iter().map(|p| p.len()).sum::<usize>())
+    };
+    let mut start = 0;
+    let mut found: Option<(usize, bool)> = None;
+    for (i, p) in a.iter().enumerate() {
+        // between two parts, with text put in there: beside the word, not the space
+        if start <= at && at <= start + p.len() {
+            let word = p.contains(char::is_alphanumeric);
+            if let Some(o) = now(i).filter(|_| word || found.is_none()) {
+                found = Some((o + at - start, word))
+                    .filter(|_| !found.is_some_and(|f| f.1))
+                    .or(found);
+            }
+        }
+        start += p.len();
+    }
+    found.map(|f| f.0)
 }
 
 /// The word at char `index` of `text` with the words beside it (three in all), and where in that
@@ -236,6 +443,7 @@ fn phrase(text: &[char], index: usize) -> Option<(Vec<char>, usize)> {
 #[cfg(test)]
 mod tests {
     use super::super::glyphmap::tests::row;
+    use super::super::preview::placed;
     use super::*;
 
     const MAIN: &str = "\\documentclass{article}\n\\begin{document}\n\\tableofcontents\nOur own words.\n\n\\input{one}\n% \\input{two}\n\\input two\n\\include{parts/three}\n\\end{document}\n";
@@ -261,6 +469,7 @@ mod tests {
             let found = FILES.iter().find(|x| x.0 == f);
             found.map(|x| x.1.to_string())
         });
+        let whole = Whole::since(&HashMap::new(), whole);
         let units: Vec<Unit> = [
             ("/build/main.toc", 1),
             ("./notes/main.tex", 4),
@@ -274,6 +483,7 @@ mod tests {
         .zip(1..)
         .map(|((file, first_line), uid)| Unit {
             uid,
+            kind: "par".into(),
             file: Some(file.into()),
             first_line,
         })
@@ -288,8 +498,11 @@ mod tests {
         let gt = glyphmap::glyph_text_of(&rows.iter().collect::<Vec<_>>());
         let text: String = gt.text.iter().collect();
         let at = text[..text.find(word).unwrap()].chars().count() + word.chars().count() / 2;
+        let [x, y, w, h] = glyphmap::char_boxes(&gt)[at].unwrap();
+        let click = (1, x + w / 4.0, y - h / 4.0);
+        let lines: Vec<_> = rows.into_iter().map(|r| placed(1, r)).collect();
         let place = match unit {
-            Some(u) => whole.find(&units, u, &gt, (at, false)),
+            Some(u) => whole.find(&units, u, &lines, click, "other.tex"),
             None => whole.find_note(&units, &(1..8).collect(), &gt, (at, false)),
         };
         place.map(|p| {
@@ -331,6 +544,38 @@ mod tests {
             find(None, &["1 A note on their long necks."], "long"),
             2,
             "ng necks",
+        );
+    }
+
+    #[test]
+    fn a_place_is_carried_to_the_same_word() {
+        let old = "Of \\emph{apes} and the long necks, so it wraps.\n";
+        let new = "Now. Of \\emph{apes} and the necks, so it nicely wraps.\n";
+        let at = |word: &str, by: usize| carried(old, new, old.find(word).unwrap() + by);
+        for word in ["apes", "necks", "wraps"] {
+            for by in [0, 2, word.len()] {
+                assert_eq!(
+                    at(word, by),
+                    Some(new.find(word).unwrap() + by),
+                    "{word} {by}"
+                );
+            }
+        }
+        assert_eq!(at("long", 2), None, "the word is gone");
+        assert_eq!(carried("a", "a", 1), Some(1));
+    }
+
+    #[test]
+    fn a_line_is_followed_to_where_it_is_now() {
+        let old = "one\n\ntwo\n\nthree\n";
+        assert_eq!(lines(old, old), [0, 4, 5, 9, 10]);
+        // lines put in above, and one changed
+        let new = "new\n\none\n\ntwo changed\n\nthree\n";
+        let at = |l: &str| new.find(l).unwrap();
+        let now = lines(old, new);
+        assert_eq!(
+            (now[0], now[2], now[4]),
+            (at("one"), at("two"), at("three"))
         );
     }
 

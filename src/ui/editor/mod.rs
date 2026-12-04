@@ -463,13 +463,17 @@ pub struct Doc {
     spans_pending: usize,
     /// Which file and line each unit of the layout is from.
     units: Vec<engine::Unit>,
+    /// The document's files as that layout had them.
+    typeset: HashMap<String, String>,
     /// Text of another file was clicked: the workspace is to open that file there (it takes it).
     pub elsewhere: Option<elsewhere::Elsewhere>,
     /// The view to come to the caret in once its text is typeset, in a file opened by a click on
     /// its text.
     arriving: Option<elsewhere::View>,
     /// Where the pages were scrolled to when the file opened.
-    began_at: Point<Pixels>,
+    began_at: Pixels,
+    /// It was opened by a click on another file's pages, whose button may not be up yet.
+    came: bool,
     preview: document::Preview,
     blocks: Vec<document::Block>,
     pub outline: Vec<document::Heading>,
@@ -689,9 +693,11 @@ impl Doc {
             rtex: None,
             spans: vec![],
             units: vec![],
+            typeset: HashMap::new(),
             elsewhere: None,
             arriving: None,
-            began_at: Default::default(),
+            began_at: px(0.0),
+            came: false,
             spans_pending: 0,
             preview: Default::default(),
             blocks: vec![],
@@ -802,6 +808,11 @@ impl Doc {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         match engine::Rtex::start(&self.root, &self.path, tx) {
             Ok(mut r) => {
+                // rtex looks for what a main file brings in at the project's top only: one beside
+                // a main file in a folder it is told of
+                if r.main.contains('/') && r.main != self.path {
+                    r.set_document(&self.path, &self.source);
+                }
                 r.request_spans();
                 self.spans_pending = 1;
                 (self.edits_sent, self.first_revision) = (0, None);

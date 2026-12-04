@@ -104,6 +104,7 @@ impl Doc {
                     // a double-click edits on its release, so the new box gets no half a click
                     // (which it would take as selecting a word)
                     if ev.click_count < 2 {
+                        this.came = false;
                         this.on_page_click(n, ev.position, 1, ev.modifiers.shift, window, cx);
                         if !ev.modifiers.shift {
                             this.click_elsewhere(cx);
@@ -119,7 +120,7 @@ impl Doc {
                     this.turn_end(cx);
                     this.line_drag_end(cx);
                     this.dragging = false;
-                    if ev.click_count >= 2 && this.active.is_none() {
+                    if ev.click_count >= 2 && this.active.is_none() && !this.came {
                         let clicks = ev.click_count;
                         this.on_page_click(n, ev.position, clicks, ev.modifiers.shift, window, cx);
                         cx.stop_propagation();

@@ -53,6 +53,8 @@ impl Doc {
                     && AppSettings::get(cx).default_zoom == Zoom::FitWidth
                 {
                     self.fit_width(window, cx);
+                    // (a zoom keeps the view's middle where it is: the file begins at its top)
+                    self.scroll.set_offset(Default::default());
                 }
                 self.bump(dirty);
                 self.status.clear();
@@ -103,14 +105,7 @@ impl Doc {
                     self.spans = spans;
                 }
             }
-            engine::Msg::Units(units) => {
-                self.units = units;
-                // (nothing goes before the main file's text)
-                if !self.source.contains("\\begin{document}") {
-                    self.preview.run_on = self.whole().run_on(&self.units, &self.path);
-                    self.show_own_text(cx);
-                }
-            }
+            engine::Msg::Units(units) => self.note_units(units, cx),
             engine::Msg::Status(s) => self.status = s,
             engine::Msg::Failed => {
                 self.status = "LaTeX couldn’t typeset your last change: the pages still show the document from before it. Undo (⌘Z) or fix the TeX".into();
