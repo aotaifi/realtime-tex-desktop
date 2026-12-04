@@ -626,13 +626,14 @@ fn a_main_file_in_a_folder_follows_its_files(cx: &mut TestAppContext) {
     std::fs::write(&one, "The lamp is on in the hall tonight.\n").unwrap();
     let (ws, cx) = open_main(cx, dir.clone(), "paper/main.tex", false);
     let main = shown(cx, &ws);
-    for word in ["Qaqone", "Qaqtwo"] {
+    // (of two lengths: some disks keep whole seconds only)
+    for word in ["Qaqone", "Qaqthree"] {
         std::fs::write(&one, format!("The {word} is on in the hall tonight.\n")).unwrap();
         files::shown(cx, &main, word);
     }
     calm(cx, &main);
     drawn(cx, &main);
-    let at = spot(cx, &main, "Qaqtwo", "hall");
+    let at = spot(cx, &main, "Qaqthree", "hall");
     click(cx, at);
     let doc = shown(cx, &ws);
     assert_eq!(
