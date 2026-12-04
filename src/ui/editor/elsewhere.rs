@@ -20,7 +20,9 @@ impl Elsewhere {
 /// this offset in view.
 #[derive(Clone, Copy)]
 pub(super) struct View {
-    at: usize,
+    pub(super) at: usize,
+    /// The caret goes there too.
+    caret: bool,
     source_mode: bool,
     zoom: f32,
     scroll: Point<Pixels>,
@@ -67,6 +69,7 @@ impl Doc {
             place,
             view: View {
                 at: 0,
+                caret: false,
                 source_mode: self.source_mode,
                 zoom: self.zoom,
                 scroll: self.scroll.offset(),
@@ -155,12 +158,8 @@ impl Doc {
             let places = super::history::places(&place.text, &self.source);
             super::editing::moved(&places, place.at)
         });
-        // no caret in a place that is not sure: what is typed there would be lost in the text
         self.set_caret(off, cx);
-        let off = self.caret.as_ref().map_or(off, |c| c.off);
-        if !place.caret || now.is_none() {
-            self.caret = None;
-        }
+        let off = self.caret.take().map_or(off, |c| c.off);
         if self.source_mode {
             // the code editor starts there too, or the caret would follow its cursor to the top
             self.code
@@ -171,16 +170,18 @@ impl Doc {
         // the click's release (a double-click's second one too) comes here, and is not a click on
         // these pages: they can have other text at that spot
         (self.first_click, self.dragging, self.came) = (None, false, true);
-        view.at = off;
+        // no caret in a place that is not sure: what is typed there would be lost in the text
+        (view.at, view.caret) = (off, place.caret && now.is_some());
         self.arriving = Some(view);
         self.arrived(window, cx);
     }
 
-    /// Once the text there is typeset (rtex starts on a file as it opens): the pages as they were
-    /// where it was clicked, and it in view. A click meanwhile keeps the view.
+    /// Once the text there is typeset (rtex starts on a file as it opens): the caret in it, which
+    /// needs the pages for its keys, the pages as they were where it was clicked, and it in view.
+    /// A click meanwhile keeps the view.
     pub(super) fn arrived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.arriving else { return };
-        let off = self.caret.as_ref().map_or(view.at, |c| c.off);
+        let off = view.at;
         let Some(bi) = self
             .block_of(off)
             .filter(|&b| !self.blocks[b].rows.is_empty())
@@ -188,6 +189,9 @@ impl Doc {
             return;
         };
         self.arriving = None;
+        if view.caret {
+            self.set_caret(off, cx);
+        }
         self.set_zoom(view.zoom, None, window, cx);
         self.scroll.set_offset(view.scroll);
         self.scroll_to(off, true, cx);
