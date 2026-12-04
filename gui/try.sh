@@ -1,5 +1,5 @@
 # The real app on a Mac: a click on the page and typing, in Visual and in Source.
-sw_vers -productVersion
+sw_vers -productVersion; shasum -a 256 dmg/*.dmg
 export PATH=/Library/TeX/texbin:$PATH
 which lualatex; mkdir -p out proj
 hdiutil attach dmg/*.dmg -mountpoint /tmp/vol -nobrowse > /dev/null

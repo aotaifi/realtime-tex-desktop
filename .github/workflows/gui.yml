@@ -24,6 +24,13 @@ jobs:
           bash gui/try.sh > try.log 2>&1 || true
           mkdir -p out; cp try.log app.err out/ 2>/dev/null || true
           python3 -c 'print("::notice title=try::" + open("try.log").read()[-3800:].replace("%","%25").replace("\n","%0A"))'
+          if [ "$OS" = macos-15 ]; then
+            shasum -a 256 dmg/*.dmg; mkdir pub; cp dmg/*.dmg pub/
+          fi
           git config user.name ci; git config user.email ci@invalid
           git checkout -q --orphan shots; git rm -rfq --cached .; git add -f out
           git commit -qm "$OS"; git push origin "HEAD:refs/heads/shots-$OS-$GITHUB_RUN_NUMBER"
+          if [ "$OS" = macos-15 ]; then
+            git checkout -q --orphan dmg; git rm -rfq --cached .; git add -f pub
+            git commit -qm "app-for-mac"; git push origin "HEAD:refs/heads/mac-app-$GITHUB_RUN_NUMBER"
+          fi
