@@ -477,9 +477,6 @@ impl Doc {
         let Some(off) = self.caret.as_ref().map(|c| c.off) else {
             return;
         };
-        if self.preview.pages.is_empty() {
-            return self.move_unseen(dir, off, cx);
-        }
         let target = match self.caret_stop() {
             Some((bi, page, m, i)) => {
                 let exact = m.stops[i].off == off;
@@ -524,26 +521,6 @@ impl Doc {
         if let Some(t) = target {
             self.set_caret(t, cx);
         }
-    }
-
-    /// ← and → in a file just opened, with no pages yet: by the source alone, over what prints.
-    fn move_unseen(&mut self, dir: i32, off: usize, cx: &mut Context<Self>) {
-        let mut chars = glyphmap::visible_chars(&self.source)
-            .into_iter()
-            .map(|c| c.1);
-        let next = if dir < 0 {
-            chars.rev().find(|c| c.end <= off)
-        } else {
-            chars.find(|c| c.start >= off)
-        };
-        let Some(c) = next else { return };
-        // a formula whole
-        let c = document::math::formula_at(&self.source, c.start)
-            .filter(|f| f.start <= c.start && c.end <= f.end)
-            .unwrap_or(c);
-        let view = self.arriving;
-        self.set_caret(if dir < 0 { c.start } else { c.end }, cx);
-        self.arriving = view;
     }
 
     /// ⌥← and ⌥→: to the start of this or the previous word, or the end of this or the next.
@@ -856,17 +833,6 @@ impl Doc {
             && let Some(e) = caret::backspace_item(&self.source, &it, off)
         {
             return self.apply(e, cx);
-        }
-        // a file just opened has no pages yet: by the source alone
-        if self.preview.pages.is_empty() {
-            if let Some(r) = caret::source_deletion(&self.source, off, back) {
-                self.step("", true, false);
-                self.replace(r.clone(), "", cx);
-                if let Some(t) = self.typing.as_mut() {
-                    t.end = r.start;
-                }
-            }
-            return;
         }
         if let Some((bi, page, m, i)) = self.caret_stop() {
             // spaces past the text TeX printed (a paragraph's end): a tie, or the run of spaces

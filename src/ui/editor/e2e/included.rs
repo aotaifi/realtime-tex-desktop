@@ -98,6 +98,8 @@ fn click(cx: &mut VisualTestContext, at: Point<Pixels>) {
 
 /// What is on either side of the caret.
 fn at_caret(cx: &mut VisualTestContext, doc: &Entity<Doc>) -> (String, String) {
+    // it comes with the pages
+    wait(cx, doc, "the caret", |d| d.caret.is_some());
     cx.read(|cx| {
         let d = doc.read(cx);
         let off = d.caret.as_ref().expect("a caret").off;
@@ -313,30 +315,43 @@ fn unsaved_edits_keep_the_word(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The keys work in the file a click opened before its first pages are in.
-/// `cargo test --release keys_work_before_the_pages -- --ignored --nocapture`.
+/// What is typed before the file a click opened has its pages goes nowhere: there is no caret yet.
+/// `cargo test --release no_caret_before_the_pages -- --ignored --nocapture`.
 #[gpui_kit::test]
 #[ignore]
-fn keys_work_before_the_pages(cx: &mut TestAppContext) {
-    let dir = project("included-keys");
-    let (ws, cx) = open_ws(cx, dir.clone(), false);
+fn no_caret_before_the_pages(cx: &mut TestAppContext) {
+    type_early(cx, false);
+}
+
+#[gpui_kit::test]
+#[ignore]
+fn no_caret_before_the_pages_beside_the_code(cx: &mut TestAppContext) {
+    type_early(cx, true);
+}
+
+fn type_early(cx: &mut TestAppContext, beside: bool) {
+    let dir = project(&format!("included-early-{beside}"));
+    let (ws, cx) = open_ws(cx, dir.clone(), beside);
     cx.update(|_, cx| crate::ui::editor::bind_keys(cx));
     let main = shown(cx, &ws);
     let at = spot(cx, &main, "The second file", "necks");
     click(cx, at);
     let two = shown(cx, &ws);
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.simulate_input("abc");
-    cx.simulate_keystrokes("backspace left");
-    cx.simulate_input("d");
-    cx.simulate_keystrokes("right delete");
+    cx.simulate_input("a $b$ \\alpha");
+    cx.simulate_keystrokes("backspace left delete enter");
     cx.read(|cx| {
         let d = two.read(cx);
         assert!(d.preview.pages.is_empty(), "no pages yet");
-        assert_eq!(d.source, TWO.replace("necks", "neadbks"));
+        assert_eq!(d.source, TWO);
     });
     drawn(cx, &two);
-    assert_eq!(at_caret(cx, &two), ("eadb".into(), "ks, ".into()));
+    let (before, after) = at_caret(cx, &two);
+    assert!((before + &after).contains("necks"));
+    cx.simulate_input("z");
+    let now = cx.read(|cx| two.read(cx).source.clone());
+    assert_eq!(now.replacen('z', "", 1), TWO);
+    assert_ne!(now, TWO);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -396,6 +411,7 @@ fn every_text_leads_to_its_file(cx: &mut TestAppContext) {
         let p = spot(cx, &main, before, word);
         click(cx, p);
         let doc = shown(cx, &ws);
+        drawn(cx, &doc);
         cx.read(|cx| {
             let d = doc.read(cx);
             assert_eq!(d.path, file, "{word}");
@@ -442,7 +458,8 @@ fn an_included_file_opens_at_its_text_fit_to_width(cx: &mut TestAppContext) {
 }
 
 fn opens_at_its_text(cx: &mut TestAppContext, zoom: crate::ui::settings::Zoom) {
-    let dir = project("included-start");
+    let fit = zoom == crate::ui::settings::Zoom::FitWidth;
+    let dir = project(&format!("included-start-{fit}"));
     let long = MAIN.replace("\\input{one}", "\\newpage\n\\input{one}");
     std::fs::write(
         dir.join("main.tex"),
