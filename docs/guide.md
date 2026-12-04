@@ -198,6 +198,8 @@ This page lists what the app does and how to reach each feature. To build and ru
 - What you and a co-author write on different lines is put together. Where you both changed the same
   lines, nothing is sent until you choose: yours, theirs or both. Undo takes back only your own
   edits.
+- The files a sync last replaced stay in the project's hidden folder `.git/realtime-tex/kept`, with
+  what another program wrote into them at that moment.
 
 ## Keyboard shortcuts
 

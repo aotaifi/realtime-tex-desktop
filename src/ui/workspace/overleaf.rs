@@ -93,16 +93,17 @@ fn words(state: Option<&State>, busy: bool) -> (&'static str, String) {
 impl Workspace {
     /// Sync this project from now on, if it is one of Overleaf's.
     pub(super) fn start_overleaf(&mut self, cx: &mut Context<Self>) {
-        if !self.root.join(".git").is_dir() {
-            return;
-        }
         let root = self.root.clone();
         let found = cx.background_executor().spawn(async move {
-            let git = Git::find();
-            match git {
-                Ok(g) => sync::is_project(&g, &root).then(|| Arc::new(g)).ok_or(None),
-                Err(why) => Err(Some(why).filter(|_| mentions_overleaf(&root))),
+            // read here first: a Mac may ask the user whether the app may see the folder, and a git
+            // that waits for the answer is ended after a minute
+            if !mentions_overleaf(&root) {
+                return Err(None);
             }
+            let git = Git::find().map_err(Some)?;
+            sync::is_project(&git, &root)
+                .then(|| Arc::new(git))
+                .ok_or(None)
         });
         self._overleaf = cx.spawn(async move |this, cx| {
             match found.await {
@@ -582,7 +583,8 @@ fn shown(bytes: &[u8]) -> String {
 
 /// Whether the folder was cloned from Overleaf, as far as can be told without git.
 fn mentions_overleaf(root: &Path) -> bool {
-    std::fs::read_to_string(root.join(".git/config")).is_ok_and(|c| c.contains("git.overleaf.com"))
+    std::fs::read(root.join(".git/config"))
+        .is_ok_and(|c| String::from_utf8_lossy(&c).contains("git.overleaf.com"))
 }
 
 #[cfg(test)]

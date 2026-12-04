@@ -639,7 +639,7 @@ fn file_cut_short_by_the_user_during_the_sync() {
 /// The sync ended at each of its steps: the next one carries on, with all the words.
 #[test]
 fn killed_between_steps() {
-    for step in ["committed", "fetched", "merged", "received"] {
+    for step in ["committed", "fetched", "merged", "written", "received"] {
         let mut d = Desk::new();
         d.write("main.tex", PAPER.replace("two", "two mine"));
         d.they_write("main.tex", PAPER.replace("six", "six theirs"));
@@ -1034,6 +1034,31 @@ fn saved_while_files_are_written() {
         .replace("two", "two mine");
     assert_eq!(d.on_overleaf("main.tex"), both);
     assert_eq!(d.on_overleaf("other.tex"), "mine\ntheirs");
+}
+
+/// A program has the file open while it is replaced, and writes into the one moved aside: that text
+/// is kept, and changes nothing else.
+#[test]
+fn written_into_the_old_file() {
+    use std::io::Write;
+    let mut d = Desk::new();
+    let theirs = PAPER.replace("six", "six theirs");
+    d.they_write("main.tex", &theirs);
+    d.they_send();
+    let open = std::fs::File::options()
+        .write(true)
+        .open(d.mine().join("main.tex"));
+    let mut open = open.unwrap();
+    let late = PAPER.replace("two", "two mine");
+    let text = late.clone();
+    d.git.at_step = once("written", move || {
+        open.set_len(0).unwrap();
+        open.write_all(text.as_bytes()).unwrap();
+    });
+    d.synced(&[]);
+    d.synced(&[]);
+    assert_eq!(d.on_overleaf("main.tex"), theirs);
+    assert_eq!(d.read(".git/realtime-tex/kept/main.tex"), late);
 }
 
 #[test]
