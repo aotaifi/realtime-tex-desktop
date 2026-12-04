@@ -1,6 +1,6 @@
 // The document as editable blocks: rtex spans, with display formulas split out of paragraphs so
 // that only the formula under the cursor turns into source.
-use super::{PlacedRow, Preview};
+use super::{PlacedRow, Preview, glyphmap, origin::mostly};
 use crate::engine::Span;
 use std::ops::Range;
 
@@ -109,6 +109,23 @@ pub fn blocks(spans: &[Span], src: &str, preview: &Preview) -> Vec<Block> {
         })
         .collect();
     let mut rows: Vec<Vec<PlacedRow>> = spans.iter().map(|sp| preview.unit_rows(sp.id)).collect();
+    // text that goes on with the paragraph of the file before it: that paragraph's lines
+    let text = |k: usize| &src[spans[k].range.start..spans[k].range.end];
+    if let Some(unit) = preview.run_on
+        && let Some(k) = (0..spans.len()).find(|&k| glyphmap::has_visible(text(k)))
+        && rows[k].is_empty()
+    {
+        let lines = preview.lines_of(unit);
+        let gt = glyphmap::glyph_text_of(&lines.iter().map(|r| &r.row).collect::<Vec<_>>());
+        let (own, printed) = (
+            glyphmap::plain_text(text(k)),
+            gt.text.iter().collect::<String>(),
+        );
+        // (with no words to tell by, it has half of them in any text)
+        if mostly(&own, &printed) && !mostly(&own, "") {
+            rows[k] = lines;
+        }
+    }
     give_unplaced_rows(&mut rows, preview.unplaced_rows());
     // a span that only \input's prints nothing itself, so unplaced lines are the input files'
     // (rtex places none of theirs when the main file is in a folder of the project)
@@ -123,39 +140,48 @@ pub fn blocks(spans: &[Span], src: &str, preview: &Preview) -> Vec<Block> {
         if whole.is_empty() {
             continue;
         }
-        let segs = if sp.kind == "Body" {
-            split_display_math(src, whole.clone())
-        } else {
-            vec![]
-        };
-        // runs of rows with the same display flag, matched to the pieces in order
-        let mut runs: Vec<(bool, Vec<PlacedRow>)> = vec![];
-        for r in rows.iter().cloned() {
-            match runs.last_mut() {
-                Some((d, v)) if *d == r.display => v.push(r),
-                _ => runs.push((r.display, vec![r])),
-            }
-        }
-        if segs.len() > 1
-            && runs.len() == segs.len()
-            && runs.iter().zip(&segs).all(|((d, _), (_, m))| d == m)
-        {
-            for ((_, rows), (range, _)) in runs.into_iter().zip(segs) {
-                out.push(Block {
+        out.extend(
+            pieces(src, whole, sp.kind == "Body", rows)
+                .into_iter()
+                .map(|(range, rows)| Block {
                     span: sp.id,
                     range,
                     rows,
-                });
-            }
-        } else {
-            out.push(Block {
-                span: sp.id,
-                range: whole,
-                rows,
-            });
-        }
+                }),
+        );
     }
     out
+}
+
+/// `whole` of `src`, which printed `rows`, as blocks: running text (`body`) split at its display
+/// formulas, where the rows tell which lines are whose.
+pub fn pieces(
+    src: &str,
+    whole: Range<usize>,
+    body: bool,
+    rows: Vec<PlacedRow>,
+) -> Vec<(Range<usize>, Vec<PlacedRow>)> {
+    let segs = if body {
+        split_display_math(src, whole.clone())
+    } else {
+        vec![]
+    };
+    // runs of rows with the same display flag, matched to the pieces in order
+    let mut runs: Vec<(bool, Vec<PlacedRow>)> = vec![];
+    for r in rows.iter().cloned() {
+        match runs.last_mut() {
+            Some((d, v)) if *d == r.display => v.push(r),
+            _ => runs.push((r.display, vec![r])),
+        }
+    }
+    if segs.len() > 1
+        && runs.len() == segs.len()
+        && runs.iter().zip(&segs).all(|((d, _), (_, m))| d == m)
+    {
+        let rows = runs.into_iter().map(|r| r.1);
+        return segs.into_iter().map(|s| s.0).zip(rows).collect();
+    }
+    vec![(whole, rows)]
 }
 
 /// Whether `text` is only `\input`/`\include` commands, bare or in `\IfFileExists`, and comments:

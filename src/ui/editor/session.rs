@@ -53,6 +53,8 @@ impl Doc {
                     && AppSettings::get(cx).default_zoom == Zoom::FitWidth
                 {
                     self.fit_width(window, cx);
+                    // (a zoom keeps the view's middle where it is: the file begins at its top)
+                    self.scroll.set_offset(Default::default());
                 }
                 self.bump(dirty);
                 self.status.clear();
@@ -65,6 +67,11 @@ impl Doc {
                 if std::mem::take(&mut self.typeset_failed) {
                     self.typeset_notice = None;
                     self.notices.push(Notice::Typeset);
+                }
+                // (numbered anew by each full run)
+                self.units.clear();
+                if let Some(r) = self.rtex.as_mut() {
+                    r.request_units();
                 }
                 // behind the source, it has not the typed text yet
                 if stale_since.is_none() {
@@ -98,6 +105,7 @@ impl Doc {
                     self.spans = spans;
                 }
             }
+            engine::Msg::Units(units) => self.note_units(units, cx),
             engine::Msg::Status(s) => self.status = s,
             engine::Msg::Failed => {
                 self.status = "LaTeX couldn’t typeset your last change: the pages still show the document from before it. Undo (⌘Z) or fix the TeX".into();
@@ -171,6 +179,7 @@ impl Doc {
         self.blocks = document::blocks(&self.spans, &self.source, &self.preview);
         self.maps.borrow_mut().clear();
         self.page_text.borrow_mut().clear();
+        self.arrived(window, cx);
         self.render_live(window, cx);
         cx.notify();
     }

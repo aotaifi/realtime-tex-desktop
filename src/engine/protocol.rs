@@ -93,6 +93,17 @@ pub struct ByteRange {
     pub end: usize,
 }
 
+/// What LaTeX typeset as one (a paragraph, a heading, an environment): the number its lines carry,
+/// and the file (`./main.tex`) and line it began on.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Unit {
+    pub uid: i64,
+    /// `par`, `env` or `heading`.
+    pub kind: String,
+    pub file: Option<String>,
+    pub first_line: usize,
+}
+
 /// A LaTeX error or warning from the full run: where (the file as LaTeX names it, `./main.tex`)
 /// and what.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -125,6 +136,8 @@ pub enum Msg {
         source_revision: u64,
     },
     Spans(Vec<Span>),
+    /// The last layout's units, in order.
+    Units(Vec<Unit>),
     Status(String),
     /// An edit (or the engine after it) went to the full compile instead of the live path.
     Compiling,
@@ -200,6 +213,7 @@ pub(super) fn parse(line: &str) -> Option<Msg> {
     }
     match v["reply"].as_str()? {
         "spans" => Some(Msg::Spans(serde_json::from_value(v["spans"].clone()).ok()?)),
+        "units" => Some(Msg::Units(serde_json::from_value(v["units"].clone()).ok()?)),
         "edit" if v["result"]["routed"] != "fast" => Some(Msg::Compiling),
         "error" => Some(Msg::Status(format!(
             "rtex: {}",

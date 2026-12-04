@@ -11,6 +11,7 @@ pub mod glyphmap;
 pub mod html;
 pub mod insert;
 pub mod math;
+pub mod origin;
 mod outline;
 pub mod preamble;
 mod preview;

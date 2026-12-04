@@ -608,6 +608,9 @@ impl Doc {
             c.off = follow(c.off);
             c.anchor = c.anchor.map(follow);
         }
+        if let Some(v) = self.arriving.as_mut() {
+            v.at = follow(v.at);
+        }
         self.edited_at = Instant::now();
         self.last_edit = start..start + text.len();
         self.source.replace_range(start..end, text);

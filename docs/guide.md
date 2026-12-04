@@ -29,7 +29,8 @@ This page lists what the app does and how to reach each feature. To build and ru
 
 ## Type on the pages
 
-- Visual mode: click text on a page for a caret there and type, as in a word processor. What
+- Visual mode: click text on a page for a caret there and type, as in a word processor. A click on
+  text from a file brought in with `\input` or `\include` opens that file with the caret there; such a file opens at its own text. What
   you type goes into the source escaped (`%` becomes `\%`), rtex re-typesets the paragraph in
   milliseconds, and until it has, the typed text is drawn at the caret. Input methods (pinyin…)
   compose in place, underlined. Arrows, ⌥←/⌥→ (word), ⌘←/⌘→ (line) and ⌘↑/⌘↓ (document) move the

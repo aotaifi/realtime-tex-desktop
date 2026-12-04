@@ -88,6 +88,7 @@ impl Doc {
             return;
         }
         self.selected = None;
+        self.arriving = None;
         // with a box open, only a click on another block's text switches to it; the space
         // beside the lines closes the box
         let near = 4.0 * 65536.0;
@@ -370,7 +371,7 @@ impl Doc {
 }
 
 /// Room kept between what scrolls into view and the view's edge, in px.
-const MARGIN: f32 = 40.0;
+pub(super) const MARGIN: f32 = 40.0;
 
 /// The space beside the pages in their column (its padding), in px.
 pub(super) const COLUMN_PAD: f32 = 64.0;
