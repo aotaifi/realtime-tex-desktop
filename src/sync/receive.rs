@@ -54,10 +54,18 @@ impl Folder<'_> {
                 let done = self.replace(p);
                 done.map_err(|e| State::Failed(format!("“{p}” can’t be written: {e}")))?;
             }
+            self.git.step("written");
             self.index(to)?;
             self.write(&["update-ref", "-m", "sync", &branch, to, from])?;
         }
         fs::remove_file(&note).map_err(failed)?;
+        // A program that had a file open when it was moved aside may still write there: the files
+        // moved aside stay until the next time.
+        let (old, kept) = (self.ours.join("old"), self.ours.join("kept"));
+        if old.exists() {
+            let _ = fs::remove_dir_all(&kept);
+            let _ = fs::rename(&old, &kept);
+        }
         for d in ["was", "new", "old"] {
             let _ = fs::remove_dir_all(self.ours.join(d));
         }
